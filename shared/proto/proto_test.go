@@ -260,3 +260,16 @@ func FuzzExtractChallenge(f *testing.F) {
 		_, _ = ExtractChallenge(s) // must not panic
 	})
 }
+
+func TestNormalizeUser(t *testing.T) {
+	for in, want := range map[string]string{"deploy": "deploy", "Deploy": "deploy", "_svc.x-1": "_svc.x-1"} {
+		if got, ok := NormalizeUser(in); !ok || got != want {
+			t.Errorf("NormalizeUser(%q) = %q, %v", in, got, ok)
+		}
+	}
+	for _, in := range []string{"", "1abc", "a b", "ä", strings.Repeat("a", 33)} {
+		if _, ok := NormalizeUser(in); ok {
+			t.Errorf("NormalizeUser(%q) accepted", in)
+		}
+	}
+}

@@ -71,7 +71,7 @@ func parseArgs(args []string) (options, error) {
 	return opts, nil
 }
 
-func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func run(e *env, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 1 && (args[0] == "--version" || args[0] == "version") {
 		fmt.Fprintf(stdout, "wallet-verify %s (%s)\n", version, proto.Header)
 		return exitOK
@@ -84,13 +84,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var cmdErr error
 	switch opts.cmd {
 	case "verify":
-		cmdErr = cmdVerify(opts, stdin)
+		cmdErr = e.cmdVerify(opts, stdin)
 	case "challenge":
 		cmdErr = cmdChallenge(opts, stdout)
 	case "verify-challenge":
 		cmdErr = cmdVerifyChallenge(opts, stdin)
 	case "check-config":
-		cmdErr = cmdCheckConfig(opts)
+		cmdErr = e.cmdCheckConfig(opts, stdout)
 	default:
 		fmt.Fprintf(stderr, "wallet-verify: unknown subcommand %q\n", opts.cmd)
 		return exitUsage
@@ -101,12 +101,6 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	return exitOK
 }
-
-// Stage 1a.
-func cmdVerify(options, io.Reader) error { return errNotImplemented }
-
-// Stage 1a.
-func cmdCheckConfig(options) error { return errNotImplemented }
 
 // Stage 1b.
 func cmdChallenge(options, io.Writer) error { return errNotImplemented }
@@ -124,7 +118,9 @@ func main() {
 				code = exitDenied
 			}
 		}()
-		code = run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+		e := defaultEnv()
+		defer e.log.Close()
+		code = run(e, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 	}()
 	os.Exit(code)
 }

@@ -2,9 +2,17 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/lomaster1/wssh/server/internal/syslog"
 )
+
+func testEnv() *env {
+	return &env{now: time.Now, getenv: func(string) string { return "" }, log: syslog.NewWriter(io.Discard, time.Now)}
+}
 
 func TestParseArgs(t *testing.T) {
 	cases := []struct {
@@ -36,16 +44,17 @@ func TestParseArgs(t *testing.T) {
 	}
 }
 
-// Until the stages that implement them, every subcommand must deny.
+// Without a configuration, or before the stage that implements them, every
+// subcommand must deny.
 func TestStubsDeny(t *testing.T) {
 	for _, cmd := range []string{"verify", "challenge", "verify-challenge", "check-config"} {
 		var out, errb bytes.Buffer
-		if code := run([]string{cmd}, strings.NewReader(""), &out, &errb); code == exitOK {
+		if code := run(testEnv(), []string{"--config=/nonexistent/wssh.conf", cmd}, strings.NewReader(""), &out, &errb); code == exitOK {
 			t.Errorf("%s: exit 0", cmd)
 		}
 	}
 	var out, errb bytes.Buffer
-	if code := run([]string{"bogus"}, strings.NewReader(""), &out, &errb); code != exitUsage {
+	if code := run(testEnv(), []string{"bogus"}, strings.NewReader(""), &out, &errb); code != exitUsage {
 		t.Errorf("unknown subcommand: exit %d", code)
 	}
 }

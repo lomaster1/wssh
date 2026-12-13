@@ -60,6 +60,14 @@ func ValidServerName(s string) bool { return serverRe.MatchString(s) }
 // user names is case-insensitive, but the message carries the name as given.
 func ValidUser(s string) bool { return userRe.MatchString(s) }
 
+// NormalizeUser lowercases a login name for the user line and reports whether
+// the result is valid. Both sides normalize, so the comparison of user names
+// is case-insensitive (SPEC 3.1).
+func NormalizeUser(s string) (string, bool) {
+	u := strings.ToLower(s)
+	return u, ValidUser(u)
+}
+
 // ValidNonce reports whether s is 64 lowercase hex characters.
 func ValidNonce(s string) bool { return nonceRe.MatchString(s) }
 

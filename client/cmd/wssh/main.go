@@ -16,27 +16,24 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/lomaster1/wssh/client/internal/askpass"
 	"github.com/lomaster1/wssh/client/internal/devsigner"
 	"github.com/lomaster1/wssh/shared/proto"
 )
 
 // Set at build time with -ldflags "-X main.version=… -X main.releaseBaseURL=…".
 var (
-	version = "dev"
-	//lint:ignore U1000 used by install-cmd (stage 1a)
+	version        = "dev"
 	releaseBaseURL = "https://github.com/lomaster1/wssh/releases/download"
 )
 
 const defaultTimeout = 120 * time.Second
-
-var errNotImplemented = errors.New("not implemented yet")
 
 type globalFlags struct {
 	account     string
@@ -92,77 +89,95 @@ func parseGlobal(args []string) (globalFlags, []string, error) {
 const usage = `usage:
   wssh pair                      connect a wallet (QR code in the terminal)
   wssh accounts                  list connected accounts
-  wssh install-cmd [options]     print the server install command
+  wssh install-cmd [options]     print the server install command (see --help)
   wssh unpair                    drop the wallet session
   wssh show-fingerprint HOST     show the host key fingerprint that will be signed
   wssh [--account ID] [--hostkey-fingerprint FP] [--timeout D] [ssh options] [user@]host [command]
 `
 
-func run(args []string, stdout, stderr io.Writer) int {
+// app carries the process's standard streams.
+type app struct {
+	stdout, stderr io.Writer
+}
+
+func (a *app) run(args []string) int {
 	// Child mode: ssh runs us as SSH_ASKPASS with the prompt in argv[1].
-	if os.Getenv("WSSH_ASKPASS") == "1" {
-		return runAskpass(args)
+	if os.Getenv(askpass.EnvMode) == "1" {
+		return runAskpass(args, a.stdout, a.stderr)
 	}
 	if len(args) == 1 {
 		switch args[0] {
 		case "--version", "version":
-			fmt.Fprintf(stdout, "wssh %s (%s)\n", version, proto.Header)
+			fmt.Fprintf(a.stdout, "wssh %s (%s)\n", version, proto.Header)
 			if devsigner.Enabled {
-				fmt.Fprintln(stdout, "WARNING: devsigner test build, never use it with real servers")
+				fmt.Fprintln(a.stdout, "WARNING: devsigner test build, never use it with real servers")
 			}
 			return 0
 		case "--help", "-h", "help":
-			fmt.Fprint(stdout, usage)
+			fmt.Fprint(a.stdout, usage)
 			return 0
 		}
 	}
 	g, rest, err := parseGlobal(args)
 	if err != nil {
-		fmt.Fprintf(stderr, "wssh: %v\n", err)
+		fmt.Fprintf(a.stderr, "wssh: %v\n", err)
 		return 2
 	}
 	if len(rest) == 0 {
-		fmt.Fprint(stderr, usage)
+		fmt.Fprint(a.stderr, usage)
 		return 2
 	}
-	var cmdErr error
 	cmd := rest[0]
 	if g.loginOnly {
 		cmd = ""
 	}
+	var cmdErr error
 	switch cmd {
 	case "pair":
-		cmdErr = cmdPair(g, rest[1:])
+		cmdErr = a.cmdPair(g, rest[1:])
 	case "accounts":
-		cmdErr = cmdAccounts(g, rest[1:])
+		cmdErr = a.cmdAccounts(g, rest[1:])
 	case "install-cmd":
-		cmdErr = cmdInstallCmd(g, rest[1:])
+		cmdErr = a.cmdInstallCmd(g, rest[1:])
 	case "unpair":
-		cmdErr = cmdUnpair(g, rest[1:])
+		cmdErr = a.cmdUnpair(g, rest[1:])
 	case "show-fingerprint":
-		cmdErr = cmdShowFingerprint(g, rest[1:])
+		cmdErr = a.cmdShowFingerprint(g, rest[1:])
 	default:
-		// Exit status of ssh is returned as is once implemented.
-		cmdErr = cmdLogin(g, rest)
+		code, err := a.cmdLogin(g, rest)
+		if err != nil {
+			fmt.Fprintf(a.stderr, "wssh: %v\n", err)
+			return 255 // like ssh when it cannot connect
+		}
+		return code
 	}
 	if cmdErr != nil {
-		fmt.Fprintf(stderr, "wssh: %v\n", cmdErr)
+		fmt.Fprintf(a.stderr, "wssh: %v\n", cmdErr)
 		return 1
 	}
 	return 0
 }
 
-// Stage 1a: askpass child. Until then it answers nothing, so ssh falls back.
-func runAskpass([]string) int { return 1 }
-
-// Stage 1a.
-func cmdPair(globalFlags, []string) error            { return errNotImplemented }
-func cmdAccounts(globalFlags, []string) error        { return errNotImplemented }
-func cmdInstallCmd(globalFlags, []string) error      { return errNotImplemented }
-func cmdUnpair(globalFlags, []string) error          { return errNotImplemented }
-func cmdShowFingerprint(globalFlags, []string) error { return errNotImplemented }
-func cmdLogin(globalFlags, []string) error           { return errNotImplemented }
+// runAskpass is the SSH_ASKPASS child: it prints the answer for wssh's own
+// prompts and exits 1 without output for anything else (key passphrases,
+// host key questions), so ssh carries on as if no answer was given.
+func runAskpass(args []string, stdout, stderr io.Writer) int {
+	if len(args) < 1 {
+		return 1
+	}
+	resp, err := askpass.Ask(args[0], os.Getenv)
+	if err != nil {
+		if err != askpass.ErrNotOurs {
+			// ssh passes askpass stderr through to the user.
+			fmt.Fprintf(stderr, "wssh: %v\n", err)
+		}
+		return 1
+	}
+	fmt.Fprintln(stdout, resp)
+	return 0
+}
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	a := &app{stdout: os.Stdout, stderr: os.Stderr}
+	os.Exit(a.run(os.Args[1:]))
 }

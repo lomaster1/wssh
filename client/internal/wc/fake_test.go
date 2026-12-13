@@ -202,7 +202,13 @@ type fakeWallet struct {
 func newFakeWallet(t *testing.T, f *fakeRelay) *fakeWallet {
 	seed := make([]byte, 32)
 	seed[0] = 7
-	r, err := dialRelay(context.Background(), f.URL(), "test-project", ed25519.NewKeyFromSeed(seed))
+	return newFakeWalletAt(t, f.URL(), "test-project", seed)
+}
+
+// newFakeWalletAt connects the fake wallet to any relay (the live test uses
+// the public one).
+func newFakeWalletAt(t *testing.T, relayURL, projectID string, seed []byte) *fakeWallet {
+	r, err := dialRelay(context.Background(), relayURL, projectID, ed25519.NewKeyFromSeed(seed))
 	if err != nil {
 		t.Fatal(err)
 	}

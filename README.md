@@ -149,6 +149,10 @@ make integration   # Docker: install.sh, sshd, wssh with the test signer (devsig
 make dist          # release artifacts in dist/
 ```
 
+The WalletConnect code can be checked against the public relay (pairing,
+signing and reconnecting with a fake wallet; needs a Reown project ID):
+`cd client && WSSH_LIVE_PROJECT_ID=<id> go test -run TestLiveRelay -v ./internal/wc`.
+
 The test signer (`client/internal/devsigner`) is compiled only with the
 `devsigner` build tag; `make dist` refuses release binaries that contain it.
 

@@ -26,7 +26,7 @@ func TestClassify(t *testing.T) {
 		"deploy@prod-1's password: ":     KindPassword,
 		"PASSWORD:":                      KindPassword,
 		"(deploy@h) wssh-challenge:v1:x": KindChallenge,
-		"Enter passphrase for key '/home/u/.ssh/id_ed25519': ": KindOther,
+		"Enter passphrase for key '/home/u/.ssh/id_ed25519': ":                  KindOther,
 		"Are you sure you want to continue connecting (yes/no/[fingerprint])? ": KindOther,
 		"Verification code: ": KindOther,
 	}

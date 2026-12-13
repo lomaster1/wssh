@@ -82,6 +82,43 @@ My recommendation: **B** if the release must be purely MIT, otherwise **C**. In 
 `client/internal/wc` exposes the same narrow interface, so the rest of the client does not
 depend on the choice.
 
+## Stage 1a: the implementation
+
+Option B was chosen (see the decision above). `client/internal/wc` implements the
+dApp side only, about 1,100 lines with comments:
+
+| File | What |
+|---|---|
+| `crypto.go` | envelopes type 0/1 (ChaCha20-Poly1305), X25519, HKDF-SHA256, topic = sha256(symKey) |
+| `auth.go` | relay JWT (EdDSA, `did:key` issuer), pairing URI |
+| `relay.go` | WebSocket JSON-RPC: `irn_subscribe`, `irn_publish`, acks of `irn_subscription`, pings |
+| `session.go` | `wc_sessionPropose` → response → `wc_sessionSettle` → `wc_sessionRequest`; answers `wc_sessionPing/Update/Extend/Event/Delete` |
+| `store.go` | `~/.config/wssh/session.json` (0600, atomic write, no symlinks), QR code |
+
+The envelope, key derivation and relay-auth code is adapted from
+`tranvictor/jarvis/walletconnect` (MIT; notice in `client/internal/wc/LICENSE-jarvis`).
+The standard library covers X25519 (`crypto/ecdh`), HKDF (`crypto/hkdf`) and Ed25519;
+ChaCha20-Poly1305 comes from `golang.org/x/crypto`, already a dependency.
+
+New client dependencies (the server and `shared` are unaffected):
+
+| Module | License | Why |
+|---|---|---|
+| `github.com/coder/websocket` v1.8.14 | ISC | The standard library has no WebSocket client. No dependencies of its own; concurrent writes and ping/pong built in. `golang.org/x/net/websocket` lacks ping and close handling. |
+| `github.com/mdp/qrterminal/v3` v3.2.1 | MIT | QR code in the terminal, named in SPEC 6.6. Pulls `rsc.io/qr` (BSD-3-Clause) and `golang.org/x/term`. |
+
+Tests:
+
+- `wc_test.go` runs the full flow against an in-memory relay (`fake_test.go`) that
+  checks the JWT signature and payload ids, and a fake wallet that pairs, approves,
+  signs with a test key, declines, or ends the session.
+- `testdata/vectors.json` (when generated) pins the crypto, the URI and the JWT to the
+  official JS packages (`@walletconnect/utils` 2.21.0, Apache-2.0;
+  `@walletconnect/relay-auth` 1.1.0, MIT): `testdata/gen/gen.mjs`. They are used at
+  development time only and are not shipped.
+- Not automated: interop with real wallets over the public relay. It needs a Reown
+  project ID; the manual steps are in the stage 1a PR.
+
 ## Sources
 
 - License text: `LICENSE.md` in the repository (fetched 2026-12-13).

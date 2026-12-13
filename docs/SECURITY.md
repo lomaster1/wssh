@@ -1,0 +1,158 @@
+# wssh security model
+
+This document covers stage 1a: Ethereum wallets, `--flow client`. Notes on the
+`server` flow describe stage 1b and are marked as such.
+
+## What a signature means
+
+The wallet signs (EIP-191 `personal_sign`) a short text message:
+
+```
+wssh login v1
+Sign only if you just ran wssh yourself
+flow: client
+server: <name the client used to reach the server>
+host: <SHA256 fingerprint of the server's ed25519 host key>
+user: <login name>
+ts: <UTC time, 2006-01-02T15:04:05Z>
+nonce: <64 hex digits>
+```
+
+`wallet-verify` on the server rebuilds this message from **its own** data (its
+host key, its `server_names`, `PAM_USER`) plus `ts` and `nonce` from the token,
+recovers the signer and accepts only if:
+
+1. `server` is one of the server's `server_names`;
+2. `ts` is within `max_skew` seconds of the server clock (120 by default);
+3. the signature recovers to the account in the token (low-s only, EIP-2);
+4. the account is listed in the user's `~/.ssh/authorized_addresses`, and that
+   file and every directory up to the home are owned by the user or root and
+   not writable by group or others (like sshd's `StrictModes`);
+5. the message was not used before (replay cache in `/run/wssh/seen`, entries
+   kept for 2 × max(`max_skew`, `challenge_ttl`)).
+
+A signature is therefore bound to one server (host key and name), one login
+name and one short time window, and can be used once.
+
+Time zones play no role: all times are UTC Unix seconds on both sides.
+
+## Threats
+
+| Threat | `--flow client` (stage 1a) | `--flow server` (stage 1b) |
+|---|---|---|
+| Replay on another server | protected: `host` and `server` are signed | protected |
+| Replay of the same signature | protected: replay cache and the `max_skew` window | protected: cache, `challenge_ttl`, random server nonce |
+| Phishing: a malicious dApp asks you to sign a message for your server | **vulnerable** within `max_skew`: everything in the message is public or guessable | only a real-time relay: the attacker must open the SSH session and get you to sign its challenge within `challenge_ttl` |
+| Server impersonation (MITM) | ssh checks the host key; wssh takes the fingerprint only from `known_hosts`, never from the network | the same, plus the client checks `host` in the challenge |
+| Cloned servers sharing a host key | partly: `server_names` must also match | partly |
+| Server compromise | no secrets on the server: only public addresses | the same |
+| Lost wallet, WalletConnect outage, flat phone | emergency user (below) | the same |
+| Clock drift | client and server clocks must agree within `max_skew` | only the server clock matters |
+
+**`--auth 2fa` closes phishing in both flows**: a signature is useless without
+the user's SSH private key. This is why `2fa` is the default and why
+`--auth wallet --flow client` needs `--force-weak`.
+
+Not protected:
+
+- a compromised client at the moment of signing (it can ask the wallet to sign
+  anything it likes);
+- trust on first use: the first `ssh` connection accepts the host key it is
+  shown; distribute `known_hosts` instead (below);
+- cloned servers whose `server_names` also coincide.
+
+### Phishing in the client flow, in detail
+
+In the client flow the client writes the message. An attacker who knows your
+server name, its host key fingerprint (public: anyone can connect and see it)
+and your login name can build a valid message with the current time and a nonce
+of their choice, and ask you to sign it on a website that looks legitimate. If
+you sign, they can log in within `max_skew` seconds, unless `--auth 2fa` also
+demands your SSH key. The wallet shows the full text, including the line
+"Sign only if you just ran wssh yourself": read it.
+
+### The relay (WalletConnect)
+
+WalletConnect messages pass through the public relay
+(`wss://relay.walletconnect.org`), end-to-end encrypted (X25519, HKDF-SHA256,
+ChaCha20-Poly1305). The relay sees which topics talk and when, not the content.
+It cannot forge a login: the server checks the wallet's signature itself. The
+relay can only block logins (use the emergency user then).
+
+The session key is stored in `~/.config/wssh/session.json` with mode 0600; wssh
+refuses to read it if group or others can. Whoever has this file can send sign
+requests to your wallet, which you still have to approve on the device. Run
+`wssh unpair` to end the session.
+
+## Emergency access (break-glass)
+
+`--auth 2fa` and `--auth wallet` lock out anyone whose wallet is not at hand.
+install.sh therefore requires either `--breakglass-user NAME` or an explicit
+`--no-breakglass`.
+
+The emergency user must exist and have SSH keys in `~/.ssh/authorized_keys`.
+install.sh appends to the **end** of `/etc/ssh/sshd_config`:
+
+```
+# BEGIN wssh breakglass
+Match User NAME
+    AuthenticationMethods publickey
+# END wssh breakglass
+```
+
+(It must be at the end of the main file: a `Match` block applies until the end
+of the file, while drop-ins in `sshd_config.d` are included at the top.)
+
+Recommendations:
+
+- Keep the emergency key apart from everyday keys: offline, or on a hardware
+  key (FIDO2 `ed25519-sk`), ideally with a passphrase.
+- Give the emergency user `sudo` only if you need it to recover, and watch its
+  logins: `journalctl -u ssh | grep 'Accepted publickey for NAME'`. Alert on
+  any.
+- Test it after installing, before closing your current session.
+- `--no-breakglass` is only reasonable when there is out-of-band access (a
+  provider console, IPMI).
+
+## Distributing `known_hosts`
+
+wssh signs the host key fingerprint it finds in `known_hosts`; it never trusts
+the key the server presents. Make sure that entry is right:
+
+- Best: collect the fingerprint on the server
+  (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) through a trusted
+  channel (provider console, configuration management) and add the public key
+  to `~/.ssh/known_hosts` or a shared `GlobalKnownHostsFile`.
+- With DNSSEC: publish SSHFP records (`ssh-keygen -r host`) and use
+  `VerifyHostKeyDNS yes`.
+- With many servers: an SSH host CA (`@cert-authority` in `known_hosts`) does
+  not help wssh yet: wssh needs the server's plain ed25519 key entry.
+- If you accept trust on first use, compare the fingerprint `ssh` shows the
+  first time with the one on the server.
+
+`wssh show-fingerprint user@host` prints exactly what will be signed.
+
+## Server side
+
+- `wallet-verify` runs as root under `pam_exec`. It is pure Go (no cgo) and
+  depends only on the Go standard library, `golang.org/x/crypto` and
+  `decred/secp256k1`; CI enforces that list.
+- `/etc/wssh/wssh.conf` and its directory must be owned by root and not
+  writable by group or others, or every login is refused.
+- The PAM line (before `@include common-auth` in `/etc/pam.d/sshd`):
+  `auth [success=done ignore=ignore default=die] pam_exec.so expose_authtok quiet /usr/local/sbin/wallet-verify verify`.
+  `default=die` stops the stack on any failure, so the wallet check can never
+  fall through to a password. `ignore=ignore` is needed for `pam_setcred`,
+  where `pam_exec` returns `PAM_IGNORE`. During authentication `pam_exec`
+  without `type=` returns only success or an error.
+- install.sh sets `PasswordAuthentication no`. Denials are logged with the
+  reason (`journalctl -t wallet-verify`, facility `authpriv`).
+- install.sh downloads binaries only from the release of its own version and
+  checks them against SHA-256 sums embedded in the script, which you fetch over
+  HTTPS. It is safe to pipe into bash: everything is inside functions and the
+  last line calls `main`, so a cut download runs nothing.
+
+## Reporting issues
+
+Please report security issues privately through GitHub security advisories of
+this repository.

@@ -1,53 +1,167 @@
 # wssh: SSH login confirmed by a crypto wallet signature
 
-> **Status: stage 0 (skeleton and research).** Nothing here logs anyone in yet.
-> The specification is in [SPEC.md](SPEC.md) (in Russian).
+> **Status: stage 1a.** Ethereum wallets, `--flow client`. The `server` flow
+> (`pam_wssh.so`, random challenge) comes in stage 1b. The specification is in
+> [SPEC.md](SPEC.md) (in Russian).
 
-`wssh deploy@server` sends a signature request to your wallet: a Tangem card, or
-MetaMask and similar over WalletConnect. Once you sign, you are logged in. The server
-needs no SSH CA and no external service: like `authorized_keys`, but with wallet
-addresses in `~/.ssh/authorized_addresses`.
+`wssh deploy@server` sends a signature request to your wallet: MetaMask, Tangem or
+any other WalletConnect wallet. You confirm it on the phone and are logged in. The
+server needs no SSH CA and no external service: like `authorized_keys`, but with
+wallet addresses in `~/.ssh/authorized_addresses`.
 
 ## Modes
 
-| `--auth` | sshd `AuthenticationMethods` | Meaning |
+Two independent settings, both chosen at install time.
+
+**Login scheme** (`--auth`, sshd `AuthenticationMethods`):
+
+| `--auth` | sshd | Meaning |
 |---|---|---|
-| `2fa` | `publickey,keyboard-interactive` | SSH key **and** wallet |
+| `2fa` (default) | `publickey,keyboard-interactive` | SSH key **and** wallet |
 | `wallet` | `keyboard-interactive` | wallet only |
 | `either` | `publickey keyboard-interactive` | SSH key **or** wallet |
 
-| `--flow` | Who writes the signed message | Phishing resistance |
-|---|---|---|
-| `client` | the client | weak: the message can be prepared in advance |
-| `server` | the server (random challenge) | strong: only a real-time relay works |
+**Signature flow** (`--flow`, who writes the signed message):
 
-Recommended default (from stage 1b): `--auth 2fa --flow server`.
+| `--flow` | Who writes it | Server side | Phishing resistance |
+|---|---|---|---|
+| `client` | the client | `pam_exec` + `wallet-verify` (Go only) | weak: the message is predictable, a malicious site can ask you to sign it in advance |
+| `server` (stage 1b) | the server, random challenge | `pam_wssh.so` + `wallet-verify` | strong: only a real-time relay works |
+
+**Recommendation:** `--auth 2fa`. It closes phishing in both flows: a signature
+is useless without your SSH key. Once stage 1b is released, use
+`--auth 2fa --flow server`. `--auth wallet --flow client` is refused unless you
+pass `--force-weak`. See [docs/SECURITY.md](docs/SECURITY.md).
+
+## Quick start
+
+### 1. Client
+
+Download `wssh` for your platform (Linux or macOS, amd64 or arm64) from the
+[releases](https://github.com/lomaster1/wssh/releases) and put it in your `PATH`.
+WalletConnect needs a free project ID from <https://cloud.reown.com>:
+
+```
+mkdir -p ~/.config/wssh
+cat > ~/.config/wssh/config.toml <<'EOF'
+project_id = "your-reown-project-id"
+EOF
+```
+
+Connect the wallet. `wssh pair` prints a QR code; scan it with the wallet app:
+
+```
+wssh pair
+```
+
+It then prints the command that installs wssh on a server and allows this
+wallet, for example:
+
+```
+curl -fsSL https://github.com/lomaster1/wssh/releases/download/v0.1.0/install.sh | sudo bash -s -- \
+  --auth 2fa --breakglass-user CHANGE_ME \
+  --user deploy --address eip155:0x9b2055d370f73ec7d8a03e965129118dc8f5bf83
+```
+
+Other options: `wssh install-cmd --help` (another login, scheme, several
+accounts, download-and-inspect variant).
+
+### 2. Server (Debian 12+, Ubuntu 22.04+)
+
+1. Pick an **emergency user**: an existing account that logs in with an SSH key
+   only. It keeps working when the wallet is unavailable. Replace `CHANGE_ME`
+   with it; install.sh refuses to run with the placeholder.
+2. Run the command as a user with `sudo`. It shows what it will change and asks
+   for confirmation (through `/dev/tty`, or pass `--yes`).
+3. **Keep the current session open** and check in a new terminal:
+   `wssh deploy@server`, and `ssh <emergency user>@server`.
+
+The server needs the host's ed25519 key in your `known_hosts`. Make one plain
+`ssh` connection first, or better, distribute `known_hosts` in advance
+([docs/SECURITY.md](docs/SECURITY.md)).
+
+### 3. Log in
+
+```
+wssh deploy@server                 # any ssh arguments work: -p, -i, -J, commands…
+wssh --account eip155:0x… deploy@server
+wssh show-fingerprint deploy@server  # what will be signed
+```
+
+`wssh` runs your system `ssh`. When sshd asks for the wallet check, `wssh`
+sends a `personal_sign` request to the wallet, checks the signature locally and
+answers. The wallet shows a readable message:
+
+```
+wssh login v1
+Sign only if you just ran wssh yourself
+flow: client
+server: server.example.com
+host: SHA256:…
+user: deploy
+ts: 2026-12-13T10:00:00Z
+nonce: …
+```
+
+### More
+
+```
+wssh accounts                      # accounts of the wallet session
+wssh unpair                        # end the WalletConnect session
+install.sh --add-address deploy eip155:0x…   # allow one more wallet (no sshd changes)
+install.sh --uninstall                       # remove (allowlists are kept)
+```
+
+Client config `~/.config/wssh/config.toml`:
+
+| Key | Meaning |
+|---|---|
+| `project_id` | Reown/WalletConnect project ID (or `WSSH_PROJECT_ID`) |
+| `default_account` | account to sign with when the wallet has several |
+| `release_base_url` | where `install-cmd` points (mirrors, tests) |
+
+The session is kept in `~/.config/wssh/session.json` (mode 0600) and reused; a
+new QR code is needed only when it expires or the wallet disconnects.
+
+Server config `/etc/wssh/wssh.conf` is written by install.sh. Denials are
+logged with the reason to `authpriv`: `journalctl -t wallet-verify`.
 
 ## Repository layout
 
 | Path | What |
 |---|---|
 | `shared/` | Go module shared by client and server: wire formats (`proto`), EVM signature check (`chains/evm`), account IDs (`account`), test vectors |
-| `server/` | `wallet-verify` (Go), `pam_wssh.so` (Rust, `server/pam`), `install.sh` (`server/deploy`) |
-| `client/` | `wssh` (Go) |
+| `server/` | `wallet-verify` (Go), `pam_wssh.so` (Rust, `server/pam`, stage 1b), `install.sh` (`server/deploy`) |
+| `client/` | `wssh` (Go), including a minimal WalletConnect v2 implementation (`client/internal/wc`) |
+| `test/integration/` | End-to-end tests in Docker: Debian 12 sshd set up by install.sh, wssh with a test signer |
 | `test/pam-proto/` | Stage 0 PAM prototype checked against real sshd |
-| `docs/` | Research reports: [WalletConnect](docs/research-walletconnect.md), [PAM in Rust](docs/research-pamsm.md) |
+| `docs/` | [Security](docs/SECURITY.md), research: [WalletConnect](docs/research-walletconnect.md), [PAM in Rust](docs/research-pamsm.md) |
 
 ## Development
 
-Requirements: Go 1.26+, Rust stable, `libpam0g-dev`, `shellcheck`, `staticcheck`, `jq`;
-Docker for `make pam-proto`.
+Requirements: Go 1.26+, Rust stable, `libpam0g-dev`, `shellcheck`, `staticcheck`;
+Docker for `make integration` and `make pam-proto`.
 
 ```
-make test     # Go and Rust unit tests
-make lint     # gofmt, go vet, staticcheck, dependency allowlist, shellcheck, rustfmt, clippy
-make dist     # release artifacts in dist/
+make test          # Go and Rust unit tests
+make lint          # gofmt, go vet, staticcheck, dependency allowlist, shellcheck, rustfmt, clippy
+make integration   # Docker: install.sh, sshd, wssh with the test signer (devsigner)
+make dist          # release artifacts in dist/
 ```
 
-Test vectors in `shared/proto/testdata/vectors.json` are generated with a public test key:
-`cd shared && go test ./chains/evm -run TestVectors -update`.
+The test signer (`client/internal/devsigner`) is compiled only with the
+`devsigner` build tag; `make dist` refuses release binaries that contain it.
+
+Test vectors:
+- `shared/proto/testdata/vectors.json`, from a public test key:
+  `cd shared && go test ./chains/evm -run TestVectors -update`;
+- `client/internal/wc/testdata/vectors.json`, from the official WalletConnect JS
+  packages (dev-time only): `cd client/internal/wc/testdata/gen && npm ci --ignore-scripts && node gen.mjs`.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). All dependencies are under MIT-compatible licenses: the PAM
-module uses `pam-bindings` (MIT) and WalletConnect is implemented in this repository.
+MIT, see [LICENSE](LICENSE). Dependencies are under MIT-compatible licenses: the PAM
+module uses `pam-bindings` (MIT); the client uses `coder/websocket` (ISC),
+`mdp/qrterminal` (MIT) and `rsc.io/qr` (BSD-3-Clause). The WalletConnect code in
+`client/internal/wc` is adapted in part from `tranvictor/jarvis` (MIT, see
+`client/internal/wc/LICENSE-jarvis`).

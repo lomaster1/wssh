@@ -42,6 +42,13 @@ jobs:
           go test ./server/internal/config -run '^$' -fuzz '^FuzzParse$' -fuzztime 15s
           go test ./server/internal/allowlist -run '^$' -fuzz '^FuzzParse$' -fuzztime 15s
           go test ./shared/chains/solana -run '^$' -fuzz '^FuzzVerify$' -fuzztime 15s
+          go test ./shared/chains/near -run '^$' -fuzz '^FuzzVerify$' -fuzztime 15s
+      - name: bundled NEAR Connect matches the pinned npm package
+        run: |
+          go run ./client/internal/bridge/gen
+          git diff --exit-code client/internal/bridge/assets/near-connect.js
+      - name: browser page scripts parse
+        run: node --check client/internal/bridge/assets/app.js && node --check client/internal/bridge/assets/near-connect.js
 
   shell:
     runs-on: ubuntu-latest

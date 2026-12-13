@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Integration tests (SPEC 10 "Этап 1a", "Этап 1b" and "Этап 2", SPEC 8.6).
+# Integration tests (SPEC 10 "Этап 1a", "Этап 1b", "Этап 2" and "Этап 3", SPEC 8.6).
 #
 # A Debian 12 sshd container is set up only through install.sh, served over
 # HTTP from the client container; the client logs in with wssh built with
@@ -30,6 +30,13 @@ readonly ALICE_KEY=(-i /it/keys/alice -o IdentitiesOnly=yes)
 readonly SOL=(-e WSSH_DEVSIGNER_CHAIN=solana)
 readonly SOL_ADDR=solana:AKnL4NNf3DGWZJS6cPknBuEGnVsV4A4m5tgebLHaRSZ9
 readonly SOL_KEY2=0202020202020202020202020202020202020202020202020202020202020202
+# devsigner's NEAR mode: account wssh-test.near with the ed25519 seed 32 x 0x03;
+# seed 32 x 0x04 is another key.
+readonly NEAR=(-e WSSH_DEVSIGNER_CHAIN=near)
+readonly NEAR_PUB=GyGKxMyg1p9SsHfm15MkNUu1u9TN2JtTspcdmrtGUdse
+readonly NEAR_ADDR="near:wssh-test.near ed25519:$NEAR_PUB"
+readonly NEAR_KEY2=0404040404040404040404040404040404040404040404040404040404040404
+readonly NEAR_PUB2=EdmxWPmx2WH6WgFfTdu9xfkYf3k1g5wD1zccTVySEEh1
 
 ARCH=""
 CLIENT=""
@@ -271,8 +278,10 @@ set_conf() {
 
 b64url() { base64 -w0 | tr '+/' '-_' | tr -d '='; }
 
-# docker exec options for `wssh devsigner-sign` in direct().
+# docker exec options for `wssh devsigner-sign` in direct(), and a sed
+# expression applied to its response.
 SIGNER_ENV=()
+RESP_EDIT=""
 
 # direct NAME REASON EDIT [SIGN_EDIT]: a server-flow challenge from the
 # installed wallet-verify, changed by the sed expression EDIT (a compromised
@@ -289,6 +298,7 @@ direct() {
 		return
 	fi
 	resp=$(printf '%s' "$signed" | docker exec -i "${SIGNER_ENV[@]}" "$CLIENT" wssh devsigner-sign)
+	if [[ -n $RESP_EDIT ]]; then resp=$(printf '%s' "$resp" | sed "$RESP_EDIT"); fi
 	out=$(printf '%s\n%s\n' "$(printf '%s' "$msg" | b64url)" "$resp" |
 		docker exec -i -e PAM_USER=alice -e PAM_RHOST=client "$SERVER" wallet-verify verify-challenge 2>&1) || rc=$?
 	if [[ -z $reason ]]; then
@@ -567,13 +577,69 @@ solana_checks() {
 		"${SOL[@]}" -e WSSH_DEVSIGNER_USER=bob -- "${ALICE_KEY[@]}" alice@server
 
 	section "Solana: install.sh address checks"
-	pipe "--add-address with a Solana key of 31 bytes" fail "nor solana:<base58 public key>" -- \
+	pipe "--add-address with a Solana key of 31 bytes" fail "solana:<base58 public key>" -- \
 		--add-address alice solana:7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAa
-	pipe "--add-address with the system program (not a wallet key)" fail "nor solana:<base58 public key>" -- \
+	pipe "--add-address with the system program (not a wallet key)" fail "solana:<base58 public key>" -- \
 		--add-address alice solana:11111111111111111111111111111111
 	pipe "--add-address a second Solana wallet" 0 "allowed" -- \
 		--add-address alice solana:7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAaKv
 	expect_eq "added as is" "$(count_lines /home/alice/.ssh/authorized_addresses solana:7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAaKv)" 1
+}
+
+near_checks() {
+	section "NEAR (stage 3): server flow, installed with 'wssh install-cmd' from a NEAR wallet"
+	start_server UTC
+	local cmd
+	cmd=$(docker exec "${NEAR[@]}" "$CLIENT" wssh install-cmd --user alice --breakglass-user rescue 2>/dev/null)
+	has "install-cmd allows the NEAR account with its key" "$cmd" "--address '$NEAR_ADDR'"
+	with_tty "install-cmd output runs unchanged" 0 "wssh is installed" y "$cmd"
+	expect_eq "allowlist has account and key on one line" "$(count_lines /home/alice/.ssh/authorized_addresses "$NEAR_ADDR")" 1
+	login "server flow, NEP-413 signature" ok "account=near:wssh-test.near*key=ed25519:$NEAR_PUB*result=allow*sig=nep413" \
+		"${NEAR[@]}" -- "${ALICE_KEY[@]}" alice@server
+	out_has "client names the key that signed" "with key ed25519:$NEAR_PUB"
+	login "NEAR key not in the allowlist" fail "with key ed25519:$NEAR_PUB2 is not in the allowlist of alice" \
+		"${NEAR[@]}" -e "WSSH_DEVSIGNER_KEY=$NEAR_KEY2" -- "${ALICE_KEY[@]}" alice@server
+	login "other NEAR account with the allowed key" fail "is not in the allowlist of alice" \
+		"${NEAR[@]}" -e WSSH_DEVSIGNER_NEAR_ACCOUNT=other.near -- "${ALICE_KEY[@]}" alice@server
+	login "wallet reports another key than it signed with: client refuses" fail "" \
+		"${NEAR[@]}" -e "WSSH_DEVSIGNER_NEAR_KEY=$NEAR_KEY2" -- "${ALICE_KEY[@]}" alice@server
+	out_has "client says the signature does not verify" "does not verify"
+	plain "SSH key alone is not enough" fail "${ALICE_KEY[@]}" alice@server
+	SIGNER_ENV=("${NEAR[@]}")
+	direct "NEAR: unchanged challenge, signed: allowed" "" ""
+	direct "NEAR: user changed to bob" "another user" 's/\nuser: alice\n/\nuser: bob\n/'
+	direct "NEAR: signed bytes differ from the challenge" "bad signature" "" 's/[0-9a-f]\{8\}$/00000000/'
+	RESP_EDIT='s/:[^:]*$//'
+	direct "NEAR: response without the key" "malformed response" ""
+	RESP_EDIT="s/:$NEAR_PUB\$/:$NEAR_PUB2/"
+	direct "NEAR: response names another key" "bad signature" ""
+	RESP_EDIT=""
+	SIGNER_ENV=()
+
+	section "NEAR: client flow, next to an EVM wallet"
+	pipe "switch to --flow client, add an EVM wallet" 0 "flow: client" -- \
+		--flow client --user alice --address "$NEAR_ADDR" --address "$ADDR0" --breakglass-user rescue --yes
+	expect_eq "NEAR entry not duplicated" "$(count_lines /home/alice/.ssh/authorized_addresses "$NEAR_ADDR")" 1
+	login "client flow, NEP-413 signature" ok "flow=client*key=ed25519:$NEAR_PUB*result=allow*sig=nep413" \
+		"${NEAR[@]}" -- "${ALICE_KEY[@]}" alice@server
+	login "client flow, EVM wallet in the same allowlist" ok "result=allow*sig=personal_sign" -- "${ALICE_KEY[@]}" alice@server
+	login "client flow, NEAR, expired ts" fail "timestamp outside max_skew" \
+		"${NEAR[@]}" -e WSSH_DEVSIGNER_TS_OFFSET=-600 -- "${ALICE_KEY[@]}" alice@server
+	login "client flow, NEAR, signed for another user" fail "bad signature" \
+		"${NEAR[@]}" -e WSSH_DEVSIGNER_USER=bob -- "${ALICE_KEY[@]}" alice@server
+
+	section "NEAR: install.sh address checks"
+	pipe "--add-address NEAR without the key" fail "'near:<account> ed25519:<base58 public key>'" -- \
+		--add-address alice near:wssh-test.near
+	pipe "--add-address NEAR with an upper-case account" fail "'near:<account> ed25519:<base58 public key>'" -- \
+		--add-address alice "near:Wssh-test.near ed25519:$NEAR_PUB"
+	pipe "--add-address NEAR with a 31-byte key" fail "not a base58 ed25519 public key" -- \
+		--add-address alice "near:wssh-test.near ed25519:7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAa"
+	pipe "--add-address a second key of the same account" 0 "allowed" -- \
+		--add-address alice "near:wssh-test.near ed25519:$NEAR_PUB2"
+	expect_eq "both keys listed" "$(count_lines /home/alice/.ssh/authorized_addresses near:wssh-test.near)" 2
+	login "the second key logs in" ok "key=ed25519:$NEAR_PUB2*result=allow" \
+		"${NEAR[@]}" -e "WSSH_DEVSIGNER_KEY=$NEAR_KEY2" -- "${ALICE_KEY[@]}" alice@server
 }
 
 main() {
@@ -585,6 +651,7 @@ main() {
 	client_flow_checks
 	wallet_mode_checks
 	solana_checks
+	near_checks
 	printf '\n%d passed, %d failed\n' "$PASS" "${#FAILED[@]}"
 	if ((${#FAILED[@]} > 0)); then
 		printf '  failed: %s\n' "${FAILED[@]}"

@@ -49,6 +49,8 @@ readonly PLACEHOLDER_USER="CHANGE_ME"
 readonly USER_RE='^[a-z_][a-z0-9_.-]{0,31}$'
 readonly EVM_ADDR_RE='^eip155:0x[0-9a-fA-F]{40}$'
 readonly SOLANA_ADDR_RE='^solana:[1-9A-HJ-NP-Za-km-z]{32,44}$'
+# near:<account ID> ed25519:<base58 key>, one argument (quote it).
+readonly NEAR_ADDR_RE='^near:((([a-z0-9]+[-_])*[a-z0-9]+\.)*([a-z0-9]+[-_])*[a-z0-9]+) ed25519:([1-9A-HJ-NP-Za-km-z]{32,44})$'
 readonly BASE58_ALPHABET='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
 readonly NAME_RE='^[A-Za-z0-9._-]{1,64}$'
 
@@ -101,7 +103,8 @@ Install:
   --force-weak                 allow --auth wallet --flow client (phishing-prone)
   --server-name NAME           extra server name (repeatable); hostname -s, hostname -f
                                and global IPv4 addresses are added automatically
-  --user NAME --address ADDR   allow ADDR for login NAME (repeatable)
+  --user NAME --address ADDR   allow ADDR for login NAME (repeatable); ADDR is eip155:0x…,
+                               solana:<base58>, or 'near:<account> ed25519:<base58 key>'
   --max-skew N                 client flow: accepted clock difference, seconds (120)
   --challenge-ttl N            server flow: challenge lifetime, seconds (120)
   --base-url URL               download binaries from URL instead of the release
@@ -152,14 +155,22 @@ base58_len() {
 
 # normalize_addr ADDR: the canonical allowlist form. EVM addresses are
 # lowercased; Solana accounts are base58 public keys and keep their case
-# (wallet-verify also rejects keys that are not valid curve points).
+# (wallet-verify also rejects keys that are not valid curve points); NEAR
+# entries are an account ID and the ed25519 key that signs for it.
 normalize_addr() {
+	local id key
 	if [[ $1 =~ $EVM_ADDR_RE ]]; then
 		printf '%s' "${1,,}"
 	elif [[ $1 =~ $SOLANA_ADDR_RE ]] && [[ $(base58_len "${1#solana:}") == 32 && ${1#solana:} != 11111111111111111111111111111111 ]]; then
 		printf '%s' "$1"
+	elif [[ $1 =~ $NEAR_ADDR_RE ]]; then
+		id=${BASH_REMATCH[1]} key=${BASH_REMATCH[5]}
+		((${#id} >= 2 && ${#id} <= 64)) || die "address '$1': a NEAR account ID has 2 to 64 characters"
+		[[ $(base58_len "$key") == 32 && $key != 11111111111111111111111111111111 ]] ||
+			die "address '$1': the key is not a base58 ed25519 public key"
+		printf '%s' "$1"
 	else
-		die "address '$1' is neither eip155:0x followed by 40 hex digits nor solana:<base58 public key>"
+		die "address '$1' is none of eip155:0x followed by 40 hex digits, solana:<base58 public key>, 'near:<account> ed25519:<base58 public key>'"
 	fi
 }
 
@@ -680,14 +691,24 @@ add_addresses() {
 		# Write as the user, so a link planted in the user's home cannot make
 		# root write elsewhere.
 		# shellcheck disable=SC2016
+		# An entry is there already if its words (address, NEAR key) start a
+		# line; only EVM addresses compare case-insensitively.
 		runuser -u "$u" -- sh -c '
 			umask 077
-			f=$1 a=$2
+			f=$1 a=$2 ci=$3
 			touch "$f" && chmod 0600 "$f" || exit 1
-			if grep -qi "^$a\([[:space:]]\|\$\)" "$f"; then exit 0; fi
+			if awk -v a="$a" -v ci="$ci" '\''
+				BEGIN { n = split(a, w, " ") }
+				{
+					x = $1; y = w[1]
+					if (ci) { x = tolower(x); y = tolower(y) }
+					if (x == y && (n < 2 || $2 == w[2])) found = 1
+				}
+				END { exit !found }
+			'\'' "$f"; then exit 0; fi
 			if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then echo >>"$f"; fi
 			printf "%s added by wssh install.sh\n" "$a" >>"$f"
-		' sh "$file" "$addr" || die "could not update $file"
+		' sh "$file" "$addr" "$([[ $addr == eip155:* ]] && echo 1)" || die "could not update $file"
 		log "allowed $addr for $u ($file)"
 	done
 }

@@ -1,12 +1,14 @@
 # wssh: SSH login confirmed by a crypto wallet signature
 
-> **Status: stage 2.** Ethereum and Solana wallets, both signature flows:
+> **Status: stage 3.** Ethereum, Solana and NEAR wallets, both signature flows:
 > `--flow server` (default: `pam_wssh.so`, random challenge) and
 > `--flow client`. The specification is in [SPEC.md](SPEC.md) (in Russian).
 
 `wssh deploy@server` sends a signature request to your wallet: MetaMask, Tangem or
 any other WalletConnect wallet, with an Ethereum (`personal_sign`) or Solana
-(`solana_signMessage`) account. You confirm it on the phone and are logged in. The
+(`solana_signMessage`) account. You confirm it on the phone and are logged in.
+NEAR wallets and Solana browser extensions sign in a browser tab that wssh
+opens on `127.0.0.1` (`--wallet browser`, NEP-413 for NEAR). The
 server needs no SSH CA and no external service: like `authorized_keys`, but with
 wallet addresses in `~/.ssh/authorized_addresses`.
 
@@ -68,6 +70,20 @@ curl -fsSL https://github.com/lomaster1/wssh/releases/download/v0.1.0/install.sh
 Other options: `wssh install-cmd --help` (another login, scheme, several
 accounts, download-and-inspect variant).
 
+**NEAR, or a Solana browser extension (Phantom, Solflare…):** no project ID is
+needed. Run `wssh --wallet browser pair`: wssh opens a page on `127.0.0.1`, you
+pick the wallet there, and it prints the install command. A NEAR wallet signs a
+short "wssh identify" message so that wssh learns the key it signs with; the
+allowlist names the account **and** that key, because the server never asks the
+NEAR network which keys an account has:
+
+```
+  --user deploy --address 'near:alice.near ed25519:GyGKxMyg1p9SsHfm15MkNUu1u9TN2JtTspcdmrtGUdse'
+```
+
+Put `wallet = "browser"` into the config (or `default_account = "near:…"`, which
+implies it) to use the browser for every login.
+
 ### 2. Server (Debian 12+, Ubuntu 22.04+)
 
 1. Pick an **emergency user**: an existing account that logs in with an SSH key
@@ -92,7 +108,7 @@ wssh show-fingerprint deploy@server  # what will be signed
 
 `wssh` runs your system `ssh`. When sshd asks for the wallet check, `wssh`
 checks the server's challenge (its host key against `known_hosts`, the login
-name, the time), sends a `personal_sign` request to the wallet, checks the
+name, the time), sends a signature request to the wallet, checks the
 signature locally and answers. The wallet shows a readable message:
 
 ```
@@ -113,6 +129,7 @@ wssh accounts                      # accounts of the wallet session
 wssh unpair                        # end the WalletConnect session
 install.sh --add-address deploy eip155:0x…   # allow one more wallet (no sshd changes)
 install.sh --add-address deploy solana:7S3P…  # Solana: the base58 public key, case as is
+install.sh --add-address deploy 'near:alice.near ed25519:Gy…'  # NEAR: account and key, one argument
 install.sh --uninstall                       # remove (allowlists are kept)
 ```
 
@@ -123,9 +140,12 @@ Client config `~/.config/wssh/config.toml`:
 | `project_id` | Reown/WalletConnect project ID (or `WSSH_PROJECT_ID`) |
 | `default_account` | account to sign with when the wallet has several |
 | `release_base_url` | where `install-cmd` points (mirrors, tests) |
+| `wallet` | `walletconnect` or `browser` (default: `browser` for a `near:` account, else `walletconnect`); `--wallet` overrides |
 
 The session is kept in `~/.config/wssh/session.json` (mode 0600) and reused; a
-new QR code is needed only when it expires or the wallet disconnects.
+new QR code is needed only when it expires or the wallet disconnects. The
+browser bridge keeps no session: every signature opens a new tab, and the
+account is chosen in the wallet (or fixed with `--account`).
 
 Server config `/etc/wssh/wssh.conf` is written by install.sh. Denials are
 logged with the reason to `authpriv`: `journalctl -t wallet-verify -t pam_wssh`.
@@ -134,12 +154,12 @@ logged with the reason to `authpriv`: `journalctl -t wallet-verify -t pam_wssh`.
 
 | Path | What |
 |---|---|
-| `shared/` | Go module shared by client and server: wire formats (`proto`), signature checks (`chains/evm`, `chains/solana`), account IDs (`account`), test vectors |
+| `shared/` | Go module shared by client and server: wire formats (`proto`), signature checks (`chains/evm`, `chains/solana`, `chains/near`), account IDs (`account`), test vectors |
 | `server/` | `wallet-verify` (Go), `pam_wssh.so` (Rust, `server/pam`), `install.sh` (`server/deploy`) |
-| `client/` | `wssh` (Go), including a minimal WalletConnect v2 implementation (`client/internal/wc`) |
+| `client/` | `wssh` (Go), including a minimal WalletConnect v2 implementation (`client/internal/wc`) and the browser bridge (`client/internal/bridge`) |
 | `test/integration/` | End-to-end tests in Docker: Debian 12 sshd set up by install.sh, wssh with a test signer |
 | `test/pam-proto/` | Stage 0 PAM prototype checked against real sshd |
-| `docs/` | [Security](docs/SECURITY.md), research: [WalletConnect](docs/research-walletconnect.md), [PAM in Rust](docs/research-pamsm.md), [Solana signing](docs/research-solana.md) |
+| `docs/` | [Security](docs/SECURITY.md), research: [WalletConnect](docs/research-walletconnect.md), [PAM in Rust](docs/research-pamsm.md), [Solana signing](docs/research-solana.md), [NEAR signing and the browser bridge](docs/research-near.md) |
 
 ## Development
 
@@ -160,6 +180,12 @@ signing and reconnecting with a fake wallet; needs a Reown project ID):
 The test signer (`client/internal/devsigner`) is compiled only with the
 `devsigner` build tag; `make dist` refuses release binaries that contain it.
 
+The browser page embeds NEAR Connect (`@hot-labs/near-connect` 0.12.0, MIT),
+bundled from the npm tarball by a stdlib-only generator that checks the
+tarball's pinned SHA-512 (no Node toolchain): `go run ./client/internal/bridge/gen`
+rewrites `client/internal/bridge/assets/near-connect.js`; CI regenerates it and
+fails on any difference.
+
 Test vectors:
 - `shared/proto/testdata/vectors.json`, from a public test key:
   `cd shared && go test ./chains/evm -run TestVectors -update`;
@@ -170,6 +196,7 @@ Test vectors:
 
 MIT, see [LICENSE](LICENSE). Dependencies are under MIT-compatible licenses: the PAM
 module uses `pam-bindings` (MIT); the client uses `coder/websocket` (ISC),
-`mdp/qrterminal` (MIT) and `rsc.io/qr` (BSD-3-Clause). The WalletConnect code in
+`mdp/qrterminal` (MIT) and `rsc.io/qr` (BSD-3-Clause); the browser page embeds
+NEAR Connect (`@hot-labs/near-connect`, MIT, HOT Labs). The WalletConnect code in
 `client/internal/wc` is adapted in part from `tranvictor/jarvis` (MIT, see
 `client/internal/wc/LICENSE-jarvis`).

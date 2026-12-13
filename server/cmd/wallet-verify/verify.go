@@ -13,7 +13,7 @@ import (
 	"github.com/lomaster1/wssh/server/internal/replay"
 	"github.com/lomaster1/wssh/server/internal/syslog"
 	"github.com/lomaster1/wssh/shared/account"
-	"github.com/lomaster1/wssh/shared/chains/evm"
+	"github.com/lomaster1/wssh/shared/chains"
 	"github.com/lomaster1/wssh/shared/proto"
 )
 
@@ -40,8 +40,9 @@ func deny(format string, args ...any) error {
 }
 
 // verifyClient runs the client-flow checks of SPEC 4.3, strictly in order,
-// and returns the allowed account.
-func (e *env) verifyClient(cfg *config.Config, user, input string) (account.ID, error) {
+// and returns the allowed account. How the signature was made goes to
+// fields["sig"].
+func (e *env) verifyClient(cfg *config.Config, user, input string, fields syslog.Fields) (account.ID, error) {
 	// 1-2. Length, parse, supported namespace.
 	tok, err := proto.ParseToken(input)
 	if errors.Is(err, proto.ErrUnsupportedNamespace) {
@@ -66,9 +67,11 @@ func (e *env) verifyClient(cfg *config.Config, user, input string) (account.ID, 
 		return id, deny("cannot rebuild message")
 	}
 	// 6. Signature.
-	if err := evm.Verify(msg, tok.Signature, tok.Account); err != nil {
+	sigfmt, err := chains.Verify(id, msg, tok.Signature)
+	if err != nil {
 		return id, deny("bad signature (wrong host key, server name, user, or account)")
 	}
+	fields["sig"] = sigfmt
 	// 7. Allowlist.
 	if err := checkAllowlist(e, cfg, user, id); err != nil {
 		return id, err
@@ -126,7 +129,7 @@ func (e *env) cmdVerify(opts options, stdin io.Reader) error {
 		if err != nil {
 			return account.ID{}, deny("malformed token")
 		}
-		return e.verifyClient(cfg, pe.User, input)
+		return e.verifyClient(cfg, pe.User, input, fields)
 	}()
 	if err != nil {
 		fields["result"], fields["reason"] = "deny", err.Error()

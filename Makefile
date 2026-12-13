@@ -18,7 +18,8 @@ SERVER_ARCHES := amd64 arm64
 CLIENT_TARGETS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
 SHELL_SCRIPTS := server/deploy/install.sh server/deploy/render-install.sh \
-                 .github/scripts/check-deps.sh test/pam-proto/*.sh
+                 .github/scripts/check-deps.sh test/pam-proto/*.sh \
+                 test/integration/*.sh
 
 .PHONY: all build test lint fmt dist clean clean-dist check-deps pam-proto \
         go-test rust-test go-lint rust-lint shell-lint
@@ -84,9 +85,13 @@ dist: clean-dist
 	@set -e; for f in $(DIST)/wssh-*; do \
 		if $(GO) version -m $$f | grep -q 'devsigner'; then echo "$$f was built with devsigner" >&2; exit 1; fi; \
 	done
-	server/deploy/render-install.sh '$(VERSION)' $(DIST) $(DIST)/install.sh
+	server/deploy/render-install.sh '$(VERSION)' $(DIST) $(DIST)/install.sh '$(RELEASE_BASE_URL)'
 	cd $(DIST) && sha256sum wallet-verify-* wssh-* install.sh $$(ls pam_wssh-* 2>/dev/null) > SHA256SUMS
 	@cat $(DIST)/SHA256SUMS
+
+## integration: stage 1a end-to-end tests: sshd set up by install.sh in Docker
+integration:
+	GO=$(GO) test/integration/run.sh
 
 ## pam-proto: stage 0 PAM prototype check against real sshd (needs Docker)
 pam-proto:

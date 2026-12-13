@@ -1,0 +1,9 @@
+# Client side: OpenSSH client, the devsigner wssh build (mounted at run
+# time) and a small HTTP server with the release files.
+FROM debian:12
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      openssh-client python3 tzdata \
+ && rm -rf /var/lib/apt/lists/*
+COPY entrypoint-client.sh /entrypoint.sh
+ENTRYPOINT ["/bin/bash", "/entrypoint.sh"]

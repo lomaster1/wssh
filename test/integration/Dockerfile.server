@@ -1,0 +1,12 @@
+# Debian 12 with a stock OpenSSH server. wssh is installed by the tests
+# through install.sh, exactly as a user would.
+FROM debian:12
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      openssh-server sudo curl ca-certificates rsyslog tzdata \
+ && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_*
+# alice: wallet user; bob: second user; rescue: emergency user (SSH key only).
+RUN for u in alice bob rescue; do useradd -m -s /bin/bash "$u" && usermod -p '*' "$u"; done \
+ && mkdir -p /run/sshd
+COPY entrypoint-server.sh /entrypoint.sh
+ENTRYPOINT ["/bin/bash", "/entrypoint.sh"]

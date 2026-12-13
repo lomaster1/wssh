@@ -11,12 +11,13 @@ func TestParse(t *testing.T) {
 project_id = "abc123"                 # Reown project
 default_account = "eip155:0x9b2055d370f73ec7d8a03e965129118dc8f5bf83"
 release_base_url = "https://mirror.example.com/wssh/releases/download/"
+wallet = "browser"
 `))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.ProjectID != "abc123" || c.DefaultAccount != "eip155:0x9b2055d370f73ec7d8a03e965129118dc8f5bf83" ||
-		c.ReleaseBaseURL != "https://mirror.example.com/wssh/releases/download" {
+		c.ReleaseBaseURL != "https://mirror.example.com/wssh/releases/download" || c.Wallet != Browser {
 		t.Fatalf("config = %+v", c)
 	}
 }
@@ -30,6 +31,7 @@ func TestParseErrors(t *testing.T) {
 		`project_id = "a"` + "\n" + `project_id = "b"`,
 		`release_base_url = "ftp://x"`,
 		`[section]`,
+		`wallet = "metamask"`,
 	} {
 		if _, err := Parse([]byte(in)); err == nil {
 			t.Errorf("Parse(%q) accepted", in)

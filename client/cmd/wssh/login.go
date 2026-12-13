@@ -65,24 +65,50 @@ func randomNonce() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
-// signChecked has the wallet sign msg, normalizes the signature and checks
-// it locally with the server's code before anything is sent.
-func (a *app) signChecked(ctx context.Context, w wallet, id account.ID, msg []byte) (string, error) {
-	raw, err := w.Sign(ctx, id, msg)
+// signChecked has the wallet sign msg, normalizes the signature (and for
+// NEAR the key) and checks it locally with the server's code before anything
+// is sent. A zero id lets the wallet choose the account; the account that
+// signed is returned.
+func (a *app) signChecked(ctx context.Context, w wallet, id account.ID, msg []byte) (account.ID, string, string, error) {
+	s, err := w.Sign(ctx, id, msg)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			return "", errors.New("timed out waiting for the wallet signature (see --timeout)")
+			return id, "", "", errors.New("timed out waiting for the wallet signature (see --timeout)")
 		}
-		return "", fmt.Errorf("wallet: %w", err)
+		return id, "", "", fmt.Errorf("wallet: %w", err)
 	}
-	sig, err := normalizeSignature(id.Namespace, raw)
+	got := s.ID
+	if got.Namespace == "" {
+		got = id
+	}
+	if id.Namespace != "" && got != id {
+		return id, "", "", fmt.Errorf("the wallet signed with %s, not %s", got, id)
+	}
+	sig, err := normalizeSignature(got.Namespace, s.Sig)
 	if err != nil {
-		return "", err
+		return got, "", "", err
 	}
-	if _, err := chains.Verify(id, msg, sig); err != nil {
-		return "", fmt.Errorf("the wallet's signature does not verify for %s; is the right account selected in the wallet?", id)
+	key := ""
+	if account.NeedsKey(got.Namespace) {
+		if key, err = normalizeNEARKey(s.Key); err != nil {
+			return got, "", "", err
+		}
 	}
-	return sig, nil
+	if _, err := chains.Verify(got, msg, sig, key); err != nil {
+		return got, "", "", fmt.Errorf("the wallet's signature does not verify for %s; is the right account selected in the wallet?", got)
+	}
+	if key != "" {
+		fmt.Fprintf(a.stderr, "wssh: signed by %s with key ed25519:%s\n", got, key)
+	}
+	return got, sig, key, nil
+}
+
+// describe names the signer in progress lines.
+func describe(id account.ID) string {
+	if id.Namespace == "" {
+		return "the account you choose in the browser"
+	}
+	return id.String()
 }
 
 // clientToken composes the client-flow message, has the wallet sign it and
@@ -99,12 +125,12 @@ func (a *app) clientToken(ctx context.Context, w wallet, id account.ID, t target
 	if err != nil {
 		return "", err
 	}
-	fmt.Fprintf(a.stderr, "wssh: logging in to %s as %s; signature request sent to the wallet (%s)…\n", t.server, t.user, id)
-	sig, err := a.signChecked(ctx, w, id, msg)
+	fmt.Fprintf(a.stderr, "wssh: logging in to %s as %s; signature request sent to the wallet (%s)…\n", t.server, t.user, describe(id))
+	got, sig, key, err := a.signChecked(ctx, w, id, msg)
 	if err != nil {
 		return "", err
 	}
-	tok := proto.Token{Namespace: id.Namespace, Account: id.Account, Server: m.Server, TS: m.TS, Nonce: m.Nonce, Signature: sig}.String()
+	tok := proto.Token{Namespace: got.Namespace, Account: got.Account, Server: m.Server, TS: m.TS, Nonce: m.Nonce, Signature: sig, Extra: key}.String()
 	if _, err := proto.ParseToken(tok); err != nil {
 		return "", fmt.Errorf("internal error: built an invalid token: %w", err)
 	}
@@ -126,13 +152,13 @@ func (a *app) serverResponse(ctx context.Context, w wallet, id account.ID, t tar
 	for _, w := range warnings {
 		fmt.Fprintf(a.stderr, "wssh: warning: %s\n", w)
 	}
-	fmt.Fprintf(a.stderr, "wssh: logging in to %s as %s; signature request sent to the wallet (%s)…\n", m.Server, m.User, id)
+	fmt.Fprintf(a.stderr, "wssh: logging in to %s as %s; signature request sent to the wallet (%s)…\n", m.Server, m.User, describe(id))
 	devsigner.Delay()
-	sig, err := a.signChecked(ctx, w, id, msg)
+	got, sig, key, err := a.signChecked(ctx, w, id, msg)
 	if err != nil {
 		return "", err
 	}
-	resp := proto.Response{Namespace: id.Namespace, Account: id.Account, Signature: sig}.String()
+	resp := proto.Response{Namespace: got.Namespace, Account: got.Account, Signature: sig, Extra: key}.String()
 	if _, err := proto.ParseResponse(resp); err != nil {
 		return "", fmt.Errorf("internal error: built an invalid response: %w", err)
 	}
@@ -151,16 +177,12 @@ func (a *app) cmdLogin(g globalFlags, sshArgs []string) (int, error) {
 		return 0, err
 	}
 	ctx := context.Background()
-	w, err := openWallet(ctx, cfg, true, a.stderr)
+	w, err := openWallet(ctx, cfg, walletKind(g, cfg), true, a.stderr)
 	if err != nil {
 		return 0, err
 	}
 	defer w.Close()
-	accounts, err := w.Accounts(ctx)
-	if err != nil {
-		return 0, err
-	}
-	id, err := chooseAccount(accounts, g.account, cfg.DefaultAccount)
+	id, err := loginAccount(ctx, w, g.account, cfg.DefaultAccount)
 	if err != nil {
 		return 0, err
 	}
@@ -222,8 +244,8 @@ func (a *app) cmdLogin(g globalFlags, sshArgs []string) (int, error) {
 		}
 	}
 	if code == 255 && srv.Handled() {
-		fmt.Fprintln(a.stderr, "wssh: the login failed after the wallet signed. Check on the server that the address is in ~/.ssh/authorized_addresses,\n"+
-			"      that this name is in server_names of /etc/wssh/wssh.conf, and that the clocks are in sync (NTP);\n"+
+		fmt.Fprintln(a.stderr, "wssh: the login failed after the wallet signed. Check on the server that the address (for NEAR: account and key) is in\n"+
+			"      ~/.ssh/authorized_addresses, that this name is in server_names of /etc/wssh/wssh.conf, and that the clocks are in sync (NTP);\n"+
 			"      the reason is logged there: journalctl -t wallet-verify -t pam_wssh")
 	}
 	return code, nil

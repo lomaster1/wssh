@@ -18,7 +18,14 @@ type Config struct {
 	ProjectID      string // Reown / WalletConnect project ID
 	DefaultAccount string
 	ReleaseBaseURL string
+	Wallet         string // "", WalletConnect or Browser
 }
+
+// Wallet kinds: how wssh reaches the wallet.
+const (
+	WalletConnect = "walletconnect" // WalletConnect session (QR code)
+	Browser       = "browser"       // browser page on 127.0.0.1 (NEAR, Solana extensions)
+)
 
 // Dir returns the configuration directory: $XDG_CONFIG_HOME/wssh or
 // ~/.config/wssh.
@@ -105,6 +112,11 @@ func Parse(data []byte) (*Config, error) {
 				return nil, fmt.Errorf("line %d: release_base_url must start with https:// or http://", i+1)
 			}
 			c.ReleaseBaseURL = strings.TrimRight(val, "/")
+		case "wallet":
+			if val != WalletConnect && val != Browser {
+				return nil, fmt.Errorf("line %d: wallet must be %q or %q", i+1, WalletConnect, Browser)
+			}
+			c.Wallet = val
 		default:
 			return nil, fmt.Errorf("line %d: unknown key %q", i+1, key)
 		}

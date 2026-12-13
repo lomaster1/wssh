@@ -1,5 +1,6 @@
 // Command wssh logs in over SSH, confirming the login with a signature from a
-// crypto wallet over WalletConnect. It wraps the system ssh.
+// crypto wallet over WalletConnect or, for NEAR and Solana browser wallets,
+// through a page on 127.0.0.1. It wraps the system ssh.
 //
 //	wssh pair                      connect a wallet
 //	wssh accounts                  list connected accounts
@@ -10,7 +11,8 @@
 //
 // wssh flags (before any ssh argument):
 //
-//	--account NS:ACCOUNT            account to sign with (eip155:0x… or solana:<base58>)
+//	--account NS:ACCOUNT            account to sign with (eip155:0x…, solana:<base58>, near:<id>)
+//	--wallet walletconnect|browser  how to reach the wallet (default: config, browser for near)
 //	--hostkey-fingerprint SHA256:… override the known_hosts fingerprint
 //	--timeout 120s                 how long to wait for the signature
 package main
@@ -23,6 +25,7 @@ import (
 	"time"
 
 	"github.com/lomaster1/wssh/client/internal/askpass"
+	"github.com/lomaster1/wssh/client/internal/config"
 	"github.com/lomaster1/wssh/client/internal/devsigner"
 	"github.com/lomaster1/wssh/shared/proto"
 )
@@ -39,6 +42,7 @@ type globalFlags struct {
 	account     string
 	fingerprint string
 	timeout     time.Duration
+	wallet      string // "", config.WalletConnect or config.Browser
 	// loginOnly is set by "--": the rest is ssh arguments even if the first
 	// one is named like a subcommand.
 	loginOnly bool
@@ -53,7 +57,7 @@ func parseGlobal(args []string) (globalFlags, []string, error) {
 	for ; i < len(args); i++ {
 		name, val, hasVal := strings.Cut(args[i], "=")
 		switch name {
-		case "--account", "--hostkey-fingerprint", "--timeout":
+		case "--account", "--hostkey-fingerprint", "--timeout", "--wallet":
 		case "--":
 			g.loginOnly = true
 			return g, args[i+1:], nil
@@ -81,18 +85,25 @@ func parseGlobal(args []string) (globalFlags, []string, error) {
 				return g, nil, fmt.Errorf("--timeout: %q is not a positive duration such as 120s", val)
 			}
 			g.timeout = d
+		case "--wallet":
+			if val != config.WalletConnect && val != config.Browser {
+				return g, nil, fmt.Errorf("--wallet: %q is not %s or %s", val, config.WalletConnect, config.Browser)
+			}
+			g.wallet = val
 		}
 	}
 	return g, args[i:], nil
 }
 
 const usage = `usage:
-  wssh pair                      connect a wallet (QR code in the terminal)
+  wssh pair                      connect a wallet (QR code in the terminal; with --wallet browser:
+                                 pick a NEAR or Solana browser wallet and print the install command)
   wssh accounts                  list connected accounts
   wssh install-cmd [options]     print the server install command (see --help)
   wssh unpair                    drop the wallet session
   wssh show-fingerprint HOST     show the host key fingerprint that will be signed
-  wssh [--account ID] [--hostkey-fingerprint FP] [--timeout D] [ssh options] [user@]host [command]
+  wssh [--account ID] [--wallet walletconnect|browser] [--hostkey-fingerprint FP] [--timeout D]
+       [ssh options] [user@]host [command]
 `
 
 // app carries the process's standard streams.

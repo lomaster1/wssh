@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/lomaster1/wssh/shared/account"
+	"github.com/lomaster1/wssh/shared/chains/near"
+	"github.com/lomaster1/wssh/shared/chains/solana"
 	"github.com/lomaster1/wssh/shared/proto"
 )
 
@@ -16,12 +18,36 @@ import (
 // install.sh refuses it explicitly.
 const Placeholder = "CHANGE_ME"
 
+// Address is an allowlist entry: an account, and for namespaces that bind
+// a key to the account (NEAR) the base58 ed25519 public key.
+type Address struct {
+	ID  account.ID
+	Key string
+}
+
+// String is the allowlist form, e.g. "near:alice.near ed25519:<key>".
+func (a Address) String() string {
+	if a.Key == "" {
+		return a.ID.String()
+	}
+	return a.ID.String() + " " + near.KeyPrefix + a.Key
+}
+
+// Addresses wraps accounts without keys.
+func Addresses(ids ...account.ID) []Address {
+	out := make([]Address, len(ids))
+	for i, id := range ids {
+		out[i] = Address{ID: id}
+	}
+	return out
+}
+
 // Options describe the command to print.
 type Options struct {
 	BaseURL    string // release base URL, e.g. https://github.com/org/wssh/releases/download
 	Version    string // client version; the URL is pinned to it
 	User       string // server login whose allowlist is filled
-	Addresses  []account.ID
+	Addresses  []Address
 	Auth       string // 2fa | wallet | either
 	Flow       string // "" (install.sh default) | client | server
 	Breakglass string
@@ -64,11 +90,22 @@ func Build(o Options) (string, []string, error) {
 	}
 	addrs := make([]string, 0, len(o.Addresses))
 	for _, a := range o.Addresses {
-		id, err := account.Normalize(a.Namespace, a.Account)
+		id, err := account.Normalize(a.ID.Namespace, a.ID.Account)
 		if err != nil {
-			return "", nil, fmt.Errorf("address %s: %w", a, err)
+			return "", nil, fmt.Errorf("address %s: %w", a.ID, err)
 		}
-		addrs = append(addrs, id.String())
+		n := Address{ID: id}
+		switch {
+		case account.NeedsKey(id.Namespace):
+			k, err := near.ParsePublicKey(a.Key)
+			if err != nil {
+				return "", nil, fmt.Errorf("address %s needs its ed25519 public key: %w", id, err)
+			}
+			n.Key = solana.EncodeBase58(k)
+		case a.Key != "":
+			return "", nil, fmt.Errorf("address %s takes no key", id)
+		}
+		addrs = append(addrs, n.String())
 	}
 
 	var args []string

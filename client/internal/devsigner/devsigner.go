@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/lomaster1/wssh/shared/account"
 	"github.com/lomaster1/wssh/shared/chains/evm"
+	"github.com/lomaster1/wssh/shared/chains/near"
 	"github.com/lomaster1/wssh/shared/chains/solana"
 	"github.com/lomaster1/wssh/shared/proto"
 )
@@ -33,18 +35,39 @@ const defaultKey = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2
 // (32 bytes of 0x01), public knowledge, test use only.
 var defaultSolanaSeed = bytes.Repeat([]byte{1}, 32)
 
-// Signer signs with a local test key: an EVM key, or with
+// defaultNEARSeed is the ed25519 seed of the default NEAR test key (32
+// bytes of 0x03), public knowledge, test use only.
+var defaultNEARSeed = bytes.Repeat([]byte{3}, 32)
+
+// DefaultNEARAccount is the NEAR account the devsigner claims by default.
+const DefaultNEARAccount = "wssh-test.near"
+
+// Signer signs with a local test key: an EVM key; with
 // WSSH_DEVSIGNER_CHAIN=solana an ed25519 key that signs in the envelope
 // WSSH_DEVSIGNER_SOLANA_FORMAT (raw, offchain-v0, offchain-v0-ledger,
-// offchain-v1; default raw) like a wallet that wraps messages.
+// offchain-v1; default raw) like a wallet that wraps messages; with
+// WSSH_DEVSIGNER_CHAIN=near an ed25519 key of the account
+// WSSH_DEVSIGNER_NEAR_ACCOUNT that signs NEP-413 like a NEAR wallet
+// (base64 signature, "ed25519:" key). WSSH_DEVSIGNER_NEAR_KEY, 32 bytes
+// of hex, makes it report another key than the one it signs with.
 type Signer struct {
-	key    *secp256k1.PrivateKey
-	sol    ed25519.PrivateKey
-	format solana.Format
+	key     *secp256k1.PrivateKey
+	sol     ed25519.PrivateKey
+	format  solana.Format
+	near    ed25519.PrivateKey
+	nearID  string
+	nearPub string // reported key, base58
+}
+
+// Signature is a signature as a wallet returns it.
+type Signature struct {
+	ID  account.ID
+	Sig string
+	Key string // NEAR: "ed25519:<base58>"
 }
 
 // New returns a signer for WSSH_DEVSIGNER_KEY (32 bytes of hex: a secp256k1
-// key, or an ed25519 seed for Solana) or the default test key.
+// key, or an ed25519 seed for Solana and NEAR) or the default test key.
 func New() (*Signer, error) {
 	h := os.Getenv("WSSH_DEVSIGNER_KEY")
 	var b []byte
@@ -73,12 +96,36 @@ func New() (*Signer, error) {
 			return nil, fmt.Errorf("devsigner: unknown WSSH_DEVSIGNER_SOLANA_FORMAT %q", f)
 		}
 		return &Signer{sol: ed25519.NewKeyFromSeed(b), format: f}, nil
+	case account.NamespaceNEAR:
+		if b == nil {
+			b = defaultNEARSeed
+		}
+		acct := os.Getenv("WSSH_DEVSIGNER_NEAR_ACCOUNT")
+		if acct == "" {
+			acct = DefaultNEARAccount
+		}
+		if !near.ValidAccountID(acct) {
+			return nil, fmt.Errorf("devsigner: WSSH_DEVSIGNER_NEAR_ACCOUNT %q is not a NEAR account ID", acct)
+		}
+		k := ed25519.NewKeyFromSeed(b)
+		s := &Signer{near: k, nearID: acct, nearPub: near.PublicKey(k)}
+		if h := os.Getenv("WSSH_DEVSIGNER_NEAR_KEY"); h != "" {
+			o, err := hex.DecodeString(h)
+			if err != nil || len(o) != 32 {
+				return nil, fmt.Errorf("devsigner: WSSH_DEVSIGNER_NEAR_KEY must be 32 bytes of hex")
+			}
+			s.nearPub = near.PublicKey(ed25519.NewKeyFromSeed(o))
+		}
+		return s, nil
 	default:
 		return nil, fmt.Errorf("devsigner: unknown WSSH_DEVSIGNER_CHAIN %q", chain)
 	}
 }
 
 func (s *Signer) id() account.ID {
+	if s.near != nil {
+		return account.ID{Namespace: account.NamespaceNEAR, Account: s.nearID}
+	}
 	if s.sol != nil {
 		return account.ID{Namespace: account.NamespaceSolana, Account: solana.Address(s.sol)}
 	}
@@ -90,15 +137,39 @@ func (s *Signer) Accounts(context.Context) ([]account.ID, error) {
 	return []account.ID{s.id()}, nil
 }
 
-// Sign signs msg as the wallet would.
-func (s *Signer) Sign(_ context.Context, id account.ID, msg []byte) (string, error) {
-	if id != s.id() {
-		return "", fmt.Errorf("devsigner: unknown account %s", id)
+// KeyOf returns the NEAR key of id, base58, or "".
+func (s *Signer) KeyOf(id account.ID) string {
+	if s.near != nil && id == s.id() {
+		return s.nearPub
 	}
-	if s.sol != nil {
-		return solana.Sign(s.sol, msg, s.format)
+	return ""
+}
+
+// Sign signs msg as the wallet would. The zero id means the signer's
+// account, like a wallet where the user picks it.
+func (s *Signer) Sign(_ context.Context, id account.ID, msg []byte) (Signature, error) {
+	me := s.id()
+	if id.Namespace != "" && id != me {
+		return Signature{}, fmt.Errorf("devsigner: unknown account %s", id)
 	}
-	return evm.SignPersonal(s.key, msg), nil
+	switch {
+	case s.near != nil:
+		m, err := proto.ParseMessage(msg)
+		if err != nil {
+			return Signature{}, err
+		}
+		var n [32]byte
+		if _, err := hex.Decode(n[:], []byte(m.Nonce)); err != nil {
+			return Signature{}, err
+		}
+		h := near.Hash(msg, n, near.Recipient(m.Server))
+		sig := base64.StdEncoding.EncodeToString(ed25519.Sign(s.near, h[:]))
+		return Signature{ID: me, Sig: sig, Key: near.KeyPrefix + s.nearPub}, nil
+	case s.sol != nil:
+		sig, err := solana.Sign(s.sol, msg, s.format)
+		return Signature{ID: me, Sig: sig}, err
+	}
+	return Signature{ID: me, Sig: evm.SignPersonal(s.key, msg)}, nil
 }
 
 // Close does nothing.
@@ -160,12 +231,18 @@ func SignStdin(stdin io.Reader, stdout io.Writer) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	id := s.id()
-	sig, err := s.Sign(context.Background(), id, msg)
+	sig, err := s.Sign(context.Background(), account.ID{}, msg)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	fmt.Fprintln(stdout, proto.Response{Namespace: id.Namespace, Account: id.Account, Signature: sig}.String())
+	r := proto.Response{Namespace: sig.ID.Namespace, Account: sig.ID.Account, Signature: sig.Sig}
+	if s.near != nil {
+		// Token form: base58 signature, bare key.
+		b, _ := base64.StdEncoding.DecodeString(sig.Sig)
+		r.Signature = solana.EncodeBase58(b)
+		r.Extra = s.nearPub
+	}
+	fmt.Fprintln(stdout, r.String())
 	return 0
 }

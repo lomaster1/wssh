@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>wssh</title>
+<style>
+  body { font: 16px/1.45 system-ui, sans-serif; max-width: 42rem; margin: 2rem auto; padding: 0 1rem; color: #1b1b1b; background: #fafafa; }
+  h1 { font-size: 1.3rem; }
+  pre { background: #fff; border: 1px solid #ccc; padding: .75rem; white-space: pre-wrap; word-break: break-all; font-size: .85rem; }
+  button { font: inherit; padding: .5rem .9rem; margin: .25rem .4rem .25rem 0; cursor: pointer; display: inline-flex; align-items: center; gap: .4rem; }
+  button img { width: 1.25rem; height: 1.25rem; }
+  .note { color: #555; font-size: .9rem; }
+  .ok { color: #116611; font-weight: 600; }
+  .err { color: #a11; font-weight: 600; }
+  section[hidden] { display: none; }
+</style>
+</head>
+<body>
+<h1 id="title">wssh</h1>
+<p class="note">Sign only if you just ran wssh yourself. wssh checks the signature in the terminal before using it.</p>
+<section id="message-box" hidden>
+  <p>Message to sign:</p>
+  <pre id="message"></pre>
+</section>
+<section id="near" hidden>
+  <h2>NEAR</h2>
+  <button id="near-button" type="button">Choose a NEAR wallet</button>
+</section>
+<section id="solana" hidden>
+  <h2>Solana</h2>
+  <div id="solana-wallets"></div>
+  <p id="solana-none" class="note">No Solana browser wallet (Phantom, Solflare, …) found in this browser.</p>
+</section>
+<p><button id="cancel" type="button">Cancel</button></p>
+<p id="status" role="status"></p>
+<noscript><p class="err">This page needs JavaScript.</p></noscript>
+<script src="near-connect.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

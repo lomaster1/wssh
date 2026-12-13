@@ -13,4 +13,9 @@
 //	WSSH_DEVSIGNER_TOKEN       send this exact token instead of a signed one
 //	WSSH_DEVSIGNER_RECORD      write the token sent to this file
 //	WSSH_DEVSIGNER_REPLAY      send the token stored in this file
+//	WSSH_DEVSIGNER_DELAY       wait this long (Go duration) before signing a challenge
+//
+// The tokens and overrides apply to server-flow responses too. Devsigner
+// builds also have `wssh devsigner-sign`: it signs the message on stdin and
+// prints a server-flow response.
 package devsigner

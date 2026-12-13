@@ -7,8 +7,8 @@
 # BASE_URL is the release download prefix; binaries are fetched from
 # BASE_URL/VERSION/<file>.
 #
-# A binary missing from DIST_DIR (pam_wssh before stage 1b) gets an empty sum,
-# and the installer refuses to install it.
+# A binary missing from DIST_DIR (e.g. arm64 in the integration tests) gets an
+# empty sum, and the installer refuses to install it.
 set -euo pipefail
 
 main() {

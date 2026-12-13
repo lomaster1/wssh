@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Stage 1a integration tests (SPEC 10 "Этап 1a", SPEC 8.6).
+# Integration tests (SPEC 10 "Этап 1a" and "Этап 1b", SPEC 8.6).
 #
 # A Debian 12 sshd container is set up only through install.sh, served over
 # HTTP from the client container; the client logs in with wssh built with
 # the devsigner tag (test signer, never in release builds). Each check looks
-# at the login result and, for wallet checks, at the reason wallet-verify
-# logged on the server.
+# at the login result and, for wallet checks, at the reason wallet-verify or
+# pam_wssh logged on the server. pam_wssh.so is the release build (Docker,
+# glibc 2.35), so the tests also show it loads on Debian 12.
 #
 #   test/integration/run.sh            (needs docker and go)
 # Single-quoted bash -c bodies expand in the container, not here.
@@ -77,9 +78,10 @@ build() {
 		CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH $GO build -trimpath -ldflags "-s -w" \
 			-o "test/integration/out/bin/wallet-verify-linux-$ARCH" ./server/cmd/wallet-verify
 	)
+	"$ROOT/server/pam/build-release.sh" out/bin "$ARCH"
 	local rel="out/srv/releases/$VERSION"
 	"$ROOT/server/deploy/render-install.sh" "$VERSION" out/bin "$rel/install.sh" "$BASE"
-	cp "out/bin/wallet-verify-linux-$ARCH" "$rel/"
+	cp "out/bin/wallet-verify-linux-$ARCH" "out/bin/pam_wssh-linux-$ARCH.so" "$rel/"
 	# Tampered binary: one extra byte.
 	cp "out/bin/wallet-verify-linux-$ARCH" out/srv/tampered/
 	printf 'x' >>"out/srv/tampered/wallet-verify-linux-$ARCH"
@@ -94,7 +96,7 @@ build() {
 	printf 'release_base_url = "%s"\n' "$BASE" >out/config.toml
 	docker build -q -t wssh-it-server -f Dockerfile.server . >/dev/null
 	docker build -q -t wssh-it-client -f Dockerfile.client . >/dev/null
-	echo "  built wssh (devsigner) and wallet-verify for linux/$ARCH, rendered install.sh $VERSION"
+	echo "  built wssh (devsigner), wallet-verify and pam_wssh.so for linux/$ARCH, rendered install.sh $VERSION"
 }
 
 start_client() {
@@ -123,25 +125,28 @@ start_server() {
 
 # --- helpers -----------------------------------------------------------------------
 
+readonly LOG_RE='wallet-verify|pam_wssh'
+
 log_count() {
 	local n
-	n=$(srv sh -c 'grep -c "wallet-verify" /var/log/auth.log 2>/dev/null' || true)
+	n=$(srv grep -cE "$LOG_RE" /var/log/auth.log 2>/dev/null || true)
 	printf '%s' "${n:-0}"
 }
 
-# new_log BEFORE: wallet-verify syslog lines after the first BEFORE ones,
-# waiting a moment for rsyslog.
+# new_log BEFORE: wallet-verify and pam_wssh syslog lines after the first
+# BEFORE ones, waiting a moment for rsyslog.
 new_log() {
 	local before=$1 _
 	for _ in $(seq 30); do
 		(($(log_count) > before)) && break
 		sleep 0.1
 	done
-	srv sh -c "grep 'wallet-verify' /var/log/auth.log 2>/dev/null | tail -n +$((before + 1))" || true
+	srv sh -c "grep -E '$LOG_RE' /var/log/auth.log 2>/dev/null | tail -n +$((before + 1))" || true
 }
 
 # login NAME WANT(ok|fail) LOG [docker exec options] -- WSSH_ARGS...
-# LOG is a string a new wallet-verify syslog line must contain ("" = none).
+# LOG is a glob a new wallet-verify or pam_wssh syslog line must match
+# ("" = none). The client's output is left in OUT for out_has.
 login() {
 	local name=$1 want=$2 logwant=$3
 	shift 3
@@ -154,13 +159,14 @@ login() {
 	local before out got logs
 	before=$(log_count)
 	out=$(docker exec "${opts[@]}" "$CLIENT" wssh --timeout 30s "$@" echo LOGIN-OK 2>&1) || true
+	OUT=$out
 	got=fail
 	if [[ $out == *LOGIN-OK* ]]; then got=ok; fi
 	logs=""
 	if [[ -n $logwant ]]; then logs=$(new_log "$before"); fi
 	if [[ $got != "$want" ]]; then
 		bad "$name (want $want, got $got)" "$out"$'\n'"${logs}"
-	elif [[ -n $logwant && $logs != *"$logwant"* ]]; then
+	elif [[ -n $logwant && $logs != *$logwant* ]]; then
 		bad "$name (no syslog line with '$logwant')" "$out"$'\n'"${logs}"
 	else
 		ok "$name"
@@ -176,9 +182,14 @@ plain() {
 	if [[ $got == "$want" ]]; then ok "$name"; else bad "$name (want $want, got $got)" "$out"; fi
 }
 
+# out_has NAME PATTERN: the last login or installer output contains PATTERN.
+OUT=""
+out_has() {
+	if [[ $OUT == *"$2"* ]]; then ok "$1"; else bad "$1 (output lacks '$2')" "$OUT"; fi
+}
+
 # installer NAME WANT_RC(0|fail) PATTERN -- COMMAND...: run COMMAND in the
 # server, check its exit status and that its output contains PATTERN.
-OUT=""
 installer() {
 	local name=$1 want=$2 pattern=$3 rc=0
 	shift 4
@@ -224,7 +235,7 @@ with_tty() {
 }
 
 snapshot() {
-	srv bash -c 'sha256sum /etc/pam.d/sshd /etc/ssh/sshd_config; ls -a /etc/pam.d /etc/ssh /etc/ssh/sshd_config.d /usr/local/sbin /home/alice/.ssh; ls -a /etc/wssh /etc/tmpfiles.d 2>&1; true' 2>&1
+	srv bash -c 'sha256sum /etc/pam.d/sshd /etc/ssh/sshd_config; ls -a /etc/pam.d /etc/ssh /etc/ssh/sshd_config.d /usr/local/sbin /home/alice/.ssh /lib/*-linux-gnu*/security; ls -a /etc/wssh /etc/tmpfiles.d 2>&1; true' 2>&1
 }
 
 # unchanged NAME BEFORE: the system looks exactly like BEFORE.
@@ -240,6 +251,45 @@ expect_eq() { # NAME GOT WANT
 
 count_lines() { # FILE FIXED-STRING
 	srv grep -cF -- "$2" "$1" || true
+}
+
+pam_line() { srv grep -F '  # wssh' /etc/pam.d/sshd || true; }
+
+has() { # NAME HAYSTACK NEEDLE
+	if [[ $2 == *"$3"* ]]; then ok "$1"; else bad "$1 (lacks '$3')" "$2"; fi
+}
+
+# set_conf KEY VALUE: change one key of /etc/wssh/wssh.conf.
+set_conf() {
+	srv sed -i "s|^$1 = .*|$1 = $2|" /etc/wssh/wssh.conf
+}
+
+b64url() { base64 -w0 | tr '+/' '-_' | tr -d '='; }
+
+# direct NAME REASON EDIT [SIGN_EDIT]: a server-flow challenge from the
+# installed wallet-verify, changed by the sed expression EDIT (a compromised
+# module or a relay), signed by the devsigner on the client and handed to
+# verify-challenge as pam_wssh would. SIGN_EDIT, if given, changes only the
+# bytes that are signed. REASON "" means it must be allowed.
+direct() {
+	local name=$1 reason=$2 edit=$3 signedit=${4:-} msg signed resp out rc=0
+	msg=$(srv bash -c 'PAM_USER=alice wallet-verify challenge | base64 -w0' | base64 -d | sed -z "$edit")
+	signed=$msg
+	if [[ -n $signedit ]]; then signed=$(printf '%s' "$msg" | sed -z "$signedit"); fi
+	if [[ -n $signedit && $signed == "$msg" ]]; then
+		bad "$name (SIGN_EDIT changed nothing)"
+		return
+	fi
+	resp=$(printf '%s' "$signed" | docker exec -i "$CLIENT" wssh devsigner-sign)
+	out=$(printf '%s\n%s\n' "$(printf '%s' "$msg" | b64url)" "$resp" |
+		docker exec -i -e PAM_USER=alice -e PAM_RHOST=client "$SERVER" wallet-verify verify-challenge 2>&1) || rc=$?
+	if [[ -z $reason ]]; then
+		if ((rc == 0)); then ok "$name"; else bad "$name (exit $rc)" "$out"; fi
+	elif ((rc != 0)) && [[ $out == *"$reason"* ]]; then
+		ok "$name"
+	else
+		bad "$name (exit $rc, want '$reason')" "$out"
+	fi
 }
 
 # --- scenarios ---------------------------------------------------------------------
@@ -273,16 +323,20 @@ installer_checks() {
 	unchanged "$before" "truncated script"
 
 	pipe "--auth wallet --flow client without --force-weak" fail "open to phishing" -- \
-		--auth wallet --breakglass-user rescue --yes
+		--auth wallet --flow client --breakglass-user rescue --yes
 	pipe "--auth 2fa without breakglass choice" fail "--breakglass-user NAME" -- --yes
 	pipe "emergency user without SSH keys" fail "has no SSH keys" -- --breakglass-user nobody --yes
 	pipe "emergency user that does not exist" fail "does not exist" -- --breakglass-user ghost --yes
-	pipe "--flow server is not in this release" fail "does not ship yet" -- --flow server --no-breakglass --yes
+	pipe "--flow with an unknown value" fail "--flow must be client or server" -- --flow both --no-breakglass --yes
 	unchanged "$before" "option refusals"
 
-	section "install.sh: pipe install, idempotency, auth switch, add-address, uninstall"
+	section "install.sh: pipe install, idempotency, auth switch, add-address, uninstall (default flow: server)"
 	pipe "curl | bash -s -- --base-url … --yes (2fa)" 0 "wssh is installed" -- \
 		--base-url "$BASE/$VERSION" --user alice --address "$ADDR0" --breakglass-user rescue --yes
+	expect_eq "default flow is server: pam_wssh.so line" "$(pam_line)" \
+		"auth [success=done default=die] pam_wssh.so verifier=/usr/local/sbin/wallet-verify config=/etc/wssh/wssh.conf  # wssh"
+	expect_eq "pam_wssh.so is 0644 root next to pam_unix.so" \
+		"$(srv bash -c 'stat -c "%a %U" "$(dirname "$(find /lib /usr/lib -name pam_unix.so -path "*security*" | head -1)")/pam_wssh.so"')" "644 root"
 	pipe "second identical run" 0 "wssh is installed" -- \
 		--user alice --address "$ADDR0" --breakglass-user rescue --yes
 	expect_eq "exactly one '# wssh' line in /etc/pam.d/sshd" "$(count_lines /etc/pam.d/sshd '  # wssh')" 1
@@ -291,14 +345,14 @@ installer_checks() {
 	expect_eq "authorized_addresses is 0600 alice" "$(srv stat -c '%a %U' /home/alice/.ssh/authorized_addresses)" "600 alice"
 	expect_eq "wallet-verify is 0755 root" "$(srv stat -c '%a %U' /usr/local/sbin/wallet-verify)" "755 root"
 	expect_eq "replay dir is 0700 root" "$(srv stat -c '%a %U' /run/wssh/seen)" "700 root"
-	login "2fa: SSH key + wallet" ok "result=allow" -- "${ALICE_KEY[@]}" alice@server
+	login "2fa: SSH key + wallet" ok "flow=server*result=allow" -- "${ALICE_KEY[@]}" alice@server
 
 	pipe "switch to --auth either" 0 "auth: either" -- --auth either --user alice --address "$ADDR0" --breakglass-user rescue --yes
 	expect_eq "still one '# wssh' line" "$(count_lines /etc/pam.d/sshd '  # wssh')" 1
 	expect_eq "still one breakglass block" "$(count_lines /etc/ssh/sshd_config '# BEGIN wssh breakglass')" 1
 	expect_eq "drop-in has the new AuthenticationMethods" \
 		"$(srv grep AuthenticationMethods /etc/ssh/sshd_config.d/10-wssh.conf)" "AuthenticationMethods publickey keyboard-interactive"
-	login "either: wallet only" ok "result=allow" -- alice@server
+	login "either: wallet only" ok "flow=server*result=allow" -- alice@server
 	plain "either: SSH key only" ok "${ALICE_KEY[@]}" alice@server
 
 	local sys
@@ -313,20 +367,21 @@ installer_checks() {
 	pipe "--uninstall --yes" 0 "wssh removed" -- --uninstall --yes
 	expect_eq "/etc/pam.d/sshd is back to the original" "$(srv sha256sum /etc/pam.d/sshd)" "$ORIG_PAM"
 	expect_eq "/etc/ssh/sshd_config is back to the original" "$(srv sha256sum /etc/ssh/sshd_config)" "$ORIG_SSHD"
-	expect_eq "binary, drop-in, configs removed" \
-		"$(srv bash -c 'ls /usr/local/sbin/wallet-verify /etc/ssh/sshd_config.d/10-wssh.conf /etc/wssh/wssh.conf /etc/tmpfiles.d/wssh.conf 2>/dev/null | wc -l')" 0
+	expect_eq "binaries, drop-in, configs removed" \
+		"$(srv bash -c 'ls /usr/local/sbin/wallet-verify /lib/*-linux-gnu*/security/pam_wssh.so /etc/ssh/sshd_config.d/10-wssh.conf /etc/wssh/wssh.conf /etc/tmpfiles.d/wssh.conf 2>/dev/null | wc -l')" 0
 	expect_eq "authorized_addresses kept" "$(count_lines /home/alice/.ssh/authorized_addresses "$ADDR0")" 1
 	plain "after uninstall: plain SSH key login" ok "${ALICE_KEY[@]}" alice@server
 	pipe "second --uninstall" 0 "wssh removed" -- --uninstall --yes
 }
 
 client_flow_checks() {
-	section "2fa, installed with the unchanged 'wssh install-cmd' output (server TZ=Asia/Tokyo, client TZ=America/Los_Angeles)"
+	section "client flow, 2fa, installed with 'wssh install-cmd --flow client' (server TZ=Asia/Tokyo, client TZ=America/Los_Angeles)"
 	start_server Asia/Tokyo
 	local cmd
-	cmd=$(cli wssh install-cmd --user alice --breakglass-user rescue 2>/dev/null)
+	cmd=$(cli wssh install-cmd --user alice --flow client --breakglass-user rescue 2>/dev/null)
 	printf '%s\n' "$cmd" | sed 's/^/        $ /'
 	with_tty "install-cmd output runs unchanged (sudo, curl | bash, answer y)" 0 "wssh is installed" y "$cmd"
+	has "pam_exec line" "$(pam_line)" "pam_exec.so expose_authtok quiet /usr/local/sbin/wallet-verify verify"
 	echo "        server: $(srv date '+%H:%M %Z')   client: $(cli date '+%H:%M %Z')"
 
 	login "2fa login, different time zones" ok "result=allow" -- "${ALICE_KEY[@]}" alice@server
@@ -372,13 +427,97 @@ client_flow_checks() {
 }
 
 wallet_mode_checks() {
-	section "--auth wallet --force-weak"
+	section "--auth wallet: server flow, then client flow with --force-weak"
 	start_server UTC
-	pipe "install --auth wallet --force-weak" 0 "auth: wallet" -- \
-		--auth wallet --force-weak --user alice --address "$ADDR0" --breakglass-user rescue --yes
-	login "wallet only, no SSH key" ok "result=allow" -- alice@server
-	plain "SSH key alone is not enough" fail "${ALICE_KEY[@]}" alice@server
+	pipe "install --auth wallet (server flow needs no --force-weak)" 0 "auth: wallet" -- \
+		--auth wallet --user alice --address "$ADDR0" --breakglass-user rescue --yes
+	login "server flow: wallet only, no SSH key" ok "flow=server*result=allow" -- alice@server
+	plain "server flow: SSH key alone is not enough" fail "${ALICE_KEY[@]}" alice@server
+	pipe "switch to --auth wallet --flow client --force-weak" 0 "auth: wallet" -- \
+		--auth wallet --flow client --force-weak --user alice --address "$ADDR0" --breakglass-user rescue --yes
+	login "client flow: wallet only, no SSH key" ok "flow=client*result=allow" -- alice@server
+	plain "client flow: SSH key alone is not enough" fail "${ALICE_KEY[@]}" alice@server
 	plain "emergency user, SSH key" ok -i /it/keys/rescue -o IdentitiesOnly=yes rescue@server
+}
+
+server_flow_checks() {
+	section "server flow, 2fa, installed with the unchanged 'wssh install-cmd' output (server TZ=Asia/Tokyo, client TZ=America/Los_Angeles)"
+	start_server Asia/Tokyo
+	local cmd
+	cmd=$(cli wssh install-cmd --user alice --breakglass-user rescue 2>/dev/null)
+	printf '%s\n' "$cmd" | sed 's/^/        $ /'
+	with_tty "install-cmd output runs unchanged (sudo, curl | bash, answer y)" 0 "wssh is installed" y "$cmd"
+	has "pam_wssh line (server flow is the default)" "$(pam_line)" "pam_wssh.so verifier=/usr/local/sbin/wallet-verify"
+	echo "        server: $(srv date '+%H:%M %Z')   client: $(cli date '+%H:%M %Z')"
+
+	login "2fa login, different time zones" ok "flow=server*result=allow" -- "${ALICE_KEY[@]}" alice@server
+	login "2fa without the SSH key" fail "" -- alice@server
+	plain "2fa with the SSH key only (no wallet)" fail "${ALICE_KEY[@]}" alice@server
+	login "address not in the allowlist" fail "is not in the allowlist of alice" \
+		-e "WSSH_DEVSIGNER_KEY=$KEY1" -- "${ALICE_KEY[@]}" alice@server
+	login "bob with alice's wallet (no allowlist)" fail "allowlist" -- -i /it/keys/bob -o IdentitiesOnly=yes bob@server
+
+	section "server flow: expired, foreign and replayed answers"
+	set_conf challenge_ttl 2
+	login "answer after challenge_ttl (signed 4 s late, ttl 2 s)" fail "challenge expired" \
+		-e WSSH_DEVSIGNER_DELAY=4s -- "${ALICE_KEY[@]}" alice@server
+	set_conf challenge_ttl 120
+	login "signed 1 s late, within challenge_ttl" ok "result=allow" \
+		-e WSSH_DEVSIGNER_DELAY=1s -- "${ALICE_KEY[@]}" alice@server
+	cli rm -f /tmp/resp
+	login "record an answer" ok "result=allow" -e WSSH_DEVSIGNER_RECORD=/tmp/resp -- "${ALICE_KEY[@]}" alice@server
+	login "old answer to a new challenge" fail "bad signature" -e WSSH_DEVSIGNER_REPLAY=/tmp/resp -- "${ALICE_KEY[@]}" alice@server
+	login "broken answer" fail "malformed response" \
+		-e "WSSH_DEVSIGNER_TOKEN=v1:eip155:garbage" -- "${ALICE_KEY[@]}" alice@server
+	login "answer over 512 bytes (refused by pam_wssh)" fail "malformed answer" \
+		-e "WSSH_DEVSIGNER_TOKEN=v1:$(printf '%0597d' 0)" -- "${ALICE_KEY[@]}" alice@server
+
+	section "server flow: a changed challenge is refused by wallet-verify (as if the module or a relay changed it)"
+	direct "unchanged challenge, signed: allowed" "" ""
+	direct "user changed to bob" "another user" 's/\nuser: alice\n/\nuser: bob\n/'
+	local otherfp
+	otherfp=$(ssh-keygen -lf out/keys/rescue.pub | awk '{print $2}')
+	direct "host key changed" "another host key" "s|\\nhost: [^\\n]*|\\nhost: $otherfp|"
+	direct "server name changed" "not in server_names" 's/\nserver: [^\n]*/\nserver: evil.example/'
+	direct "ts moved back past challenge_ttl" "challenge expired" 's/\nts: 20[0-9][0-9]/\nts: 2001/'
+	direct "signed bytes differ from the challenge" "bad signature" "" 's/[0-9a-f]\{8\}$/00000000/'
+
+	section "server flow: relay (the server forwards another host's challenge)"
+	srv bash -c 'ssh-keygen -q -t ed25519 -N "" -f /etc/wssh/other_host_key && sed -i "s|^hostkey = .*|hostkey = /etc/wssh/other_host_key.pub|" /etc/wssh/wssh.conf'
+	login "client refuses a challenge for another host key" fail "" -- "${ALICE_KEY[@]}" alice@server
+	out_has "client explains: possible server impersonation, nothing signed" "nothing was signed"
+	srv sed -i 's|^hostkey = .*|hostkey = /etc/ssh/ssh_host_ed25519_key.pub|' /etc/wssh/wssh.conf
+	login "real host key back: login works" ok "result=allow" -- "${ALICE_KEY[@]}" alice@server
+
+	section "server flow: module failures deny"
+	srv bash -c 'mv /usr/local/sbin/wallet-verify /usr/local/sbin/wallet-verify.real && printf "#!/bin/sh\nexec sleep 30\n" >/usr/local/sbin/wallet-verify && chmod 0755 /usr/local/sbin/wallet-verify'
+	local t0 t1
+	t0=$(date +%s)
+	login "hung verifier: denied" fail "challenge: timed out after 3s" -- "${ALICE_KEY[@]}" alice@server
+	t1=$(date +%s)
+	if ((t1 - t0 < 15)); then ok "hung verifier: gave up in $((t1 - t0)) s"; else bad "hung verifier took $((t1 - t0)) s"; fi
+	srv mv /usr/local/sbin/wallet-verify.real /usr/local/sbin/wallet-verify
+	srv cp /etc/pam.d/sshd /tmp/pam.sshd
+	srv sed -i 's|pam_wssh.so |pam_wssh.so debug=1 |' /etc/pam.d/sshd
+	login "unknown module argument: denied" fail "unknown or invalid module argument" -- "${ALICE_KEY[@]}" alice@server
+	srv cp /tmp/pam.sshd /etc/pam.d/sshd
+	login "module restored: login works" ok "result=allow" -- "${ALICE_KEY[@]}" alice@server
+	plain "emergency user, SSH key, no wallet" ok -i /it/keys/rescue -o IdentitiesOnly=yes rescue@server
+
+	section "flow switch and uninstall"
+	pipe "switch to --flow client" 0 "flow: client" -- --flow client --user alice --address "$ADDR0" --breakglass-user rescue --yes
+	expect_eq "one '# wssh' line" "$(count_lines /etc/pam.d/sshd '  # wssh')" 1
+	has "it is the pam_exec line" "$(pam_line)" "pam_exec.so"
+	login "client flow login" ok "flow=client*result=allow" -- "${ALICE_KEY[@]}" alice@server
+	pipe "back to --flow server" 0 "flow: server" -- --flow server --user alice --address "$ADDR0" --breakglass-user rescue --yes
+	expect_eq "one '# wssh' line" "$(count_lines /etc/pam.d/sshd '  # wssh')" 1
+	has "it is the pam_wssh line" "$(pam_line)" "pam_wssh.so"
+	login "server flow login" ok "flow=server*result=allow" -- "${ALICE_KEY[@]}" alice@server
+	pipe "--uninstall --yes" 0 "wssh removed" -- --uninstall --yes
+	expect_eq "/etc/pam.d/sshd is back to the original" "$(srv sha256sum /etc/pam.d/sshd)" "$ORIG_PAM"
+	expect_eq "/etc/ssh/sshd_config is back to the original" "$(srv sha256sum /etc/ssh/sshd_config)" "$ORIG_SSHD"
+	expect_eq "pam_wssh.so removed" "$(srv bash -c 'ls /lib/*-linux-gnu*/security/pam_wssh.so 2>/dev/null | wc -l')" 0
+	plain "after uninstall: plain SSH key login" ok "${ALICE_KEY[@]}" alice@server
 }
 
 main() {
@@ -386,6 +525,7 @@ main() {
 	build
 	start_client
 	installer_checks
+	server_flow_checks
 	client_flow_checks
 	wallet_mode_checks
 	printf '\n%d passed, %d failed\n' "$PASS" "${#FAILED[@]}"

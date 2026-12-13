@@ -19,9 +19,8 @@ jobs:
           go-version: "1.26.x"
       - name: test
         run: go test ./shared/... ./server/... ./client/...
-      - name: build release artifacts
+      - name: build release artifacts (pam_wssh in Docker, glibc 2.35)
         run: make dist VERSION="${GITHUB_REF_NAME}"
-      # pam_wssh-linux-{amd64,arm64}.so join the release in stage 1b.
       - name: publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

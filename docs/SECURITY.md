@@ -1,7 +1,7 @@
 # wssh security model
 
-This document covers stage 1a: Ethereum wallets, `--flow client`. Notes on the
-`server` flow describe stage 1b and are marked as such.
+This document covers stage 1b: Ethereum wallets, `--flow server` (default) and
+`--flow client`.
 
 ## What a signature means
 
@@ -10,13 +10,39 @@ The wallet signs (EIP-191 `personal_sign`) a short text message:
 ```
 wssh login v1
 Sign only if you just ran wssh yourself
-flow: client
-server: <name the client used to reach the server>
+flow: server | client
+server: <server name>
 host: <SHA256 fingerprint of the server's ed25519 host key>
 user: <login name>
 ts: <UTC time, 2006-01-02T15:04:05Z>
 nonce: <64 hex digits>
 ```
+
+### Server flow (default)
+
+`pam_wssh.so` asks `wallet-verify challenge` for a message with the server's
+own data (its host key, its first `server_names` entry, `PAM_USER`, the current
+time and a random 256-bit nonce) and sends it to the client as the
+keyboard-interactive prompt. Before anything is signed, `wssh` checks that the
+challenge is canonical, that `host` is the fingerprint `known_hosts` has for
+this connection (otherwise the server may be relaying another server's login,
+and wssh stops), that `user` is the login name, and that `ts` is within 10
+minutes of the local clock. The wallet signs the bytes as they are.
+`wallet-verify verify-challenge` then accepts only if:
+
+1. the challenge is for this host key, one of the `server_names` and `PAM_USER`;
+2. it is at most `challenge_ttl` seconds old (120 by default) by the server
+   clock, and not from the future;
+3. the signature over exactly these bytes recovers to the account in the
+   response (low-s only, EIP-2);
+4. the account is in the user's allowlist (as in the client flow, item 4
+   below);
+5. the challenge was not answered before (replay cache).
+
+The nonce comes from the server and the challenge lives only `challenge_ttl`
+seconds, so a signature obtained in advance is useless.
+
+### Client flow
 
 `wallet-verify` on the server rebuilds this message from **its own** data (its
 host key, its `server_names`, `PAM_USER`) plus `ts` and `nonce` from the token,
@@ -38,7 +64,7 @@ Time zones play no role: all times are UTC Unix seconds on both sides.
 
 ## Threats
 
-| Threat | `--flow client` (stage 1a) | `--flow server` (stage 1b) |
+| Threat | `--flow client` | `--flow server` |
 |---|---|---|
 | Replay on another server | protected: `host` and `server` are signed | protected |
 | Replay of the same signature | protected: replay cache and the `max_skew` window | protected: cache, `challenge_ttl`, random server nonce |
@@ -134,19 +160,31 @@ the key the server presents. Make sure that entry is right:
 
 ## Server side
 
-- `wallet-verify` runs as root under `pam_exec`. It is pure Go (no cgo) and
-  depends only on the Go standard library, `golang.org/x/crypto` and
-  `decred/secp256k1`; CI enforces that list.
+- `wallet-verify` runs as root under `pam_exec` or `pam_wssh.so`. It is pure Go
+  (no cgo) and depends only on the Go standard library, `golang.org/x/crypto`
+  and `decred/secp256k1`; CI enforces that list.
+- `pam_wssh.so` (Rust, the only code loaded into sshd) holds no crypto and no
+  parsing: it runs `wallet-verify challenge`, shows the prompt and passes the
+  answer to `wallet-verify verify-challenge`. The verifier gets a cleared
+  environment (`PATH`, `PAM_USER`, `PAM_RHOST` only), 3 seconds and at most 400
+  bytes of output; answers over 512 bytes or with control characters are
+  refused before the verifier runs; any error, panic or unknown module argument
+  denies. Its only dependency is `pam-bindings` (MIT). It is built against
+  glibc 2.35, so it loads on Ubuntu 22.04+ and Debian 12+.
 - `/etc/wssh/wssh.conf` and its directory must be owned by root and not
   writable by group or others, or every login is refused.
-- The PAM line (before `@include common-auth` in `/etc/pam.d/sshd`):
+- The PAM line (before `@include common-auth` in `/etc/pam.d/sshd`), server
+  flow:
+  `auth [success=done default=die] pam_wssh.so verifier=/usr/local/sbin/wallet-verify config=/etc/wssh/wssh.conf`;
+  client flow:
   `auth [success=done ignore=ignore default=die] pam_exec.so expose_authtok quiet /usr/local/sbin/wallet-verify verify`.
   `default=die` stops the stack on any failure, so the wallet check can never
   fall through to a password. `ignore=ignore` is needed for `pam_setcred`,
-  where `pam_exec` returns `PAM_IGNORE`. During authentication `pam_exec`
-  without `type=` returns only success or an error.
+  where `pam_exec` returns `PAM_IGNORE`; during authentication `pam_exec`
+  without `type=` returns only success or an error. `pam_wssh` answers
+  `pam_setcred` with success itself.
 - install.sh sets `PasswordAuthentication no`. Denials are logged with the
-  reason (`journalctl -t wallet-verify`, facility `authpriv`).
+  reason (`journalctl -t wallet-verify -t pam_wssh`, facility `authpriv`).
 - install.sh downloads binaries only from the release of its own version and
   checks them against SHA-256 sums embedded in the script, which you fetch over
   HTTPS. It is safe to pipe into bash: everything is inside functions and the

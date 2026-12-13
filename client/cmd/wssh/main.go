@@ -105,6 +105,9 @@ func (a *app) run(args []string) int {
 	if os.Getenv(askpass.EnvMode) == "1" {
 		return runAskpass(args, a.stdout, a.stderr)
 	}
+	if devsigner.Enabled && len(args) == 1 && args[0] == "devsigner-sign" {
+		return devsigner.SignStdin(os.Stdin, a.stdout)
+	}
 	if len(args) == 1 {
 		switch args[0] {
 		case "--version", "version":

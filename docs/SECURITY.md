@@ -122,9 +122,13 @@ when that exact pair is listed and the key's signature verifies (logged as
 NEAR wallets and Solana browser extensions are reached through a page that
 `wssh` serves itself (`--wallet browser`):
 
-- it listens on `127.0.0.1` at a random port, only for one signature, and the
-  page lives under a random 256-bit path printed in the terminal; nothing is
-  stored between runs;
+- it listens on `127.0.0.1` at a random port (or `bridge_port` from the
+  config, so that wallets can remember the site), only for one signature, and the
+  page lives under a random 256-bit path printed in the terminal; wssh stores
+  nothing between runs (with a fixed port the browser keeps the site's local
+  storage, such as NEAR Connect's last chosen wallet). A fixed port is known in
+  advance, but the path is still secret, and if another program holds the
+  port, wssh stops with an error instead of sharing it;
 - it answers only requests with `Host: 127.0.0.1:<port>`, which a DNS
   rebinding attack cannot produce, and accepts the result only as a JSON POST
   with `Origin: http://127.0.0.1:<port>`, so another web page cannot post one

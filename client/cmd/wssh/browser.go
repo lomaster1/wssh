@@ -31,10 +31,12 @@ func identifyMessage(nonce string) string {
 
 // browserWallet signs through a page served on 127.0.0.1 (package bridge).
 // It keeps no session: each signature opens a browser tab, and the account
-// is chosen in the wallet.
+// is chosen in the wallet. With a fixed bridge_port the page keeps one
+// origin, so wallets can remember it as a connected site.
 type browserWallet struct {
 	status io.Writer
 	open   func(url string) error
+	port   int // bridge_port; 0 = random
 }
 
 // Accounts is empty: the account is chosen in the wallet.
@@ -83,7 +85,7 @@ func (b *browserWallet) Sign(ctx context.Context, id account.ID, msg []byte) (si
 	if id.Namespace != "" {
 		req.Account = id.String()
 	}
-	r, err := bridge.Run(ctx, req, bridge.Options{Open: b.open, Status: b.status})
+	r, err := bridge.Run(ctx, req, bridge.Options{Open: b.open, Status: b.status, Port: b.port})
 	if err != nil {
 		return signed{}, err
 	}
@@ -113,7 +115,7 @@ func (b *browserWallet) Identify(ctx context.Context, hint account.ID) (installc
 	if hint.Namespace != "" {
 		req.Account = hint.String()
 	}
-	r, err := bridge.Run(ctx, req, bridge.Options{Open: b.open, Status: b.status})
+	r, err := bridge.Run(ctx, req, bridge.Options{Open: b.open, Status: b.status, Port: b.port})
 	if err != nil {
 		return installcmd.Address{}, err
 	}

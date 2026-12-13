@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -218,5 +220,39 @@ func TestSanitize(t *testing.T) {
 	}
 	if got := Sanitize(strings.Repeat("x", 300)); len([]rune(got)) != 201 {
 		t.Errorf("not truncated: %d", len(got))
+	}
+}
+
+func TestFixedPort(t *testing.T) {
+	// Find a free port, then ask Run for it.
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+
+	p := newPage(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	errc := make(chan error, 1)
+	go func() {
+		_, err := Run(ctx, testReq, Options{Open: p.open, Status: io.Discard, Port: port})
+		errc <- err
+	}()
+	u := <-p.url
+	if !strings.HasPrefix(u, fmt.Sprintf("http://127.0.0.1:%d/", port)) {
+		t.Fatalf("url %s", u)
+	}
+
+	// The port is taken while the first run waits: a second run says so.
+	if _, err := Run(ctx, testReq, Options{Port: port}); err == nil || !strings.Contains(err.Error(), "bridge_port") {
+		t.Fatalf("second run on a busy port: %v", err)
+	}
+
+	hdrs := map[string]string{"Origin": origin(u), "Content-Type": "application/json"}
+	do(t, "POST", u+"result", hdrs, `{"namespace":"near","account":"a.near"}`)
+	if err := <-errc; err != nil {
+		t.Fatal(err)
 	}
 }

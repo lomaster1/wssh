@@ -1,7 +1,8 @@
 // Package bridge lets a browser wallet sign for wssh (SPEC 10, stage 3).
 //
-// Run serves a page on 127.0.0.1 at a random port under a random 256-bit
-// path, opens the browser on it and waits for the page to POST one result.
+// Run serves a page on 127.0.0.1 at a random (or a configured fixed) port
+// under a random 256-bit path, opens the browser on it and waits for the
+// page to POST one result.
 // The page uses NEAR Connect for NEAR wallets and the Wallet Standard for
 // Solana browser extensions.
 //
@@ -75,6 +76,9 @@ type Options struct {
 	Open func(url string) error
 	// Status receives the URL and progress lines.
 	Status io.Writer
+	// Port is a fixed port to listen on; 0 picks a random free one. A fixed
+	// port keeps the page's origin stable, so wallets can remember it.
+	Port int
 }
 
 // ErrCancelled means the user cancelled on the page.
@@ -88,8 +92,11 @@ func Run(ctx context.Context, req Request, opts Options) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	ln, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", opts.Port))
 	if err != nil {
+		if opts.Port != 0 {
+			return Result{}, fmt.Errorf("cannot listen on 127.0.0.1:%d (bridge_port; is another wssh waiting for the browser?): %w", opts.Port, err)
+		}
 		return Result{}, fmt.Errorf("cannot listen on 127.0.0.1: %w", err)
 	}
 	var secret [32]byte

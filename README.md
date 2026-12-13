@@ -141,6 +141,7 @@ Client config `~/.config/wssh/config.toml`:
 | `default_account` | account to sign with when the wallet has several |
 | `release_base_url` | where `install-cmd` points (mirrors, tests) |
 | `wallet` | `walletconnect` or `browser` (default: `browser` for a `near:` account, else `walletconnect`); `--wallet` overrides |
+| `bridge_port` | fixed `127.0.0.1` port of the browser page, e.g. `bridge_port = 8765` (1024–65535). Unset: a random port each time, and wallets that remember sites per origin (Phantom) ask to connect again on every login |
 
 The session is kept in `~/.config/wssh/session.json` (mode 0600) and reused; a
 new QR code is needed only when it expires or the wallet disconnects. The

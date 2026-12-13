@@ -84,7 +84,7 @@ var openWallet = func(ctx context.Context, cfg *config.Config, kind string, pair
 		return devWallet{s}, nil
 	}
 	if kind == config.Browser {
-		return &browserWallet{status: status, open: bridge.OpenBrowser}, nil
+		return &browserWallet{status: status, open: bridge.OpenBrowser, port: cfg.BridgePort}, nil
 	}
 	return openWalletConnect(ctx, cfg, pair, status)
 }

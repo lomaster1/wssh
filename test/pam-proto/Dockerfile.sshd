@@ -1,0 +1,14 @@
+# sshd with a prototype module in front of common-auth.
+ARG BASE=ubuntu:22.04
+FROM ${BASE}
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server rsyslog \
+ && rm -rf /var/lib/apt/lists/*
+RUN useradd -m -s /bin/bash deploy && usermod -p '*' deploy && mkdir -p /run/sshd
+COPY out/pam_proto_pamsm.so out/pam_proto_bindings.so /tmp/
+RUN dir=$(dirname "$(find / -name pam_unix.so -path '*security*' 2>/dev/null | head -1)") \
+ && install -m 0644 /tmp/pam_proto_pamsm.so /tmp/pam_proto_bindings.so "$dir/" \
+ && printf '%s\n' 'UsePAM yes' 'KbdInteractiveAuthentication yes' 'PasswordAuthentication no' \
+      'AuthenticationMethods keyboard-interactive' > /etc/ssh/sshd_config.d/10-proto.conf
+COPY entrypoint.sh /entrypoint.sh
+ENTRYPOINT ["/bin/sh", "/entrypoint.sh"]

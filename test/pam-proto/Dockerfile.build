@@ -1,0 +1,9 @@
+# Builds the prototype modules against glibc 2.35 (Ubuntu 22.04).
+FROM ubuntu:22.04
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates curl gcc libc6-dev libpam0g-dev binutils \
+ && rm -rf /var/lib/apt/lists/*
+RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+ENV PATH=/root/.cargo/bin:$PATH
+WORKDIR /src

@@ -1,0 +1,22 @@
+[package]
+name = "pam_wssh"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Thin PAM module for the wssh server flow (SPEC 5)"
+# Our sources are MIT. NOTE: pamsm is GPL-3.0, so a pam_wssh.so linked with it
+# is distributed under GPL-3.0 terms; see docs/research-pamsm.md (open decision).
+license = "MIT"
+
+[lib]
+name = "pam_wssh"
+crate-type = ["cdylib"]
+
+[dependencies]
+pamsm = { version = "=0.5.5", features = ["libpam"] }
+
+[profile.release]
+panic = "unwind" # catch_unwind must work at the FFI boundary
+lto = true
+codegen-units = 1
+strip = true

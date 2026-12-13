@@ -11,10 +11,15 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/lomaster1/wssh/shared/chains/solana"
 )
 
-// NamespaceEIP155 is the CAIP-2 namespace of EVM chains.
-const NamespaceEIP155 = "eip155"
+// CAIP-2 namespaces.
+const (
+	NamespaceEIP155 = "eip155" // EVM chains
+	NamespaceSolana = "solana"
+)
 
 var (
 	// ErrSyntax means the string is not <namespace>:<account> at all.
@@ -47,14 +52,15 @@ func (id ID) String() string { return id.Namespace + ":" + id.Account }
 
 // Supported reports whether signatures of the namespace can be verified.
 func Supported(namespace string) bool {
-	return namespace == NamespaceEIP155
+	return namespace == NamespaceEIP155 || namespace == NamespaceSolana
 }
 
 // ValidNamespace reports whether s is a syntactically valid CAIP-2 namespace.
 func ValidNamespace(s string) bool { return namespaceRe.MatchString(s) }
 
 // Normalize validates an account for a namespace and returns its canonical
-// form. EVM addresses are lowercased.
+// form. EVM addresses are lowercased; Solana accounts are base58 ed25519
+// public keys, case-sensitive, and must not be small-order points.
 //
 // A syntactically valid but unknown namespace returns ErrUnsupportedNamespace,
 // so callers can skip such entries for forward compatibility.
@@ -68,6 +74,11 @@ func Normalize(namespace, acct string) (ID, error) {
 			return ID{}, fmt.Errorf("%w: want 0x followed by 40 hex digits", ErrInvalidAccount)
 		}
 		return ID{Namespace: namespace, Account: strings.ToLower(acct)}, nil
+	case NamespaceSolana:
+		if _, err := solana.ParsePublicKey(acct); err != nil {
+			return ID{}, fmt.Errorf("%w: want a base58 ed25519 public key (32 bytes)", ErrInvalidAccount)
+		}
+		return ID{Namespace: namespace, Account: acct}, nil
 	default:
 		return ID{}, ErrUnsupportedNamespace
 	}

@@ -520,8 +520,10 @@ sudo bash install.sh --binary-dir ./dist --auth 2fa …
 6. Проверяет синхронизацию времени (`timedatectl show -p NTPSynchronized`). Если её нет — только предупреждение.
 7. Делает резервные копии `/etc/pam.d/sshd`, `/etc/ssh/sshd_config` и `10-wssh.conf` (если он есть) с суффиксом `.wssh-bak.<timestamp>`.
 8. В `/etc/pam.d/sshd` **перед** `@include common-auth` вставляет одну строку с пометкой `# wssh`, предварительно удалив прежнюю строку с этой пометкой:
-   - поток `client`: `auth [success=done default=die] pam_exec.so expose_authtok quiet /usr/local/sbin/wallet-verify verify  # wssh`
+   - поток `client`: `auth [success=done ignore=ignore default=die] pam_exec.so expose_authtok quiet /usr/local/sbin/wallet-verify verify  # wssh`
    - поток `server`: `auth [success=done default=die] pam_wssh.so verifier=/usr/local/sbin/wallet-verify config=/etc/wssh/wssh.conf  # wssh`
+
+   `ignore=ignore` в строке потока `client` (уточнено на этапе 1a): после успешного входа sshd вызывает `pam_setcred` по тому же стеку `auth`, а `pam_exec` отвечает там `PAM_IGNORE`. С `default=die` это превращается в отказ (`pam_setcred(): Permission denied`), и сессия обрывается. Пропустить проверку кошелька это не позволяет: при `pam_authenticate` `pam_exec` без опции `type=` возвращает только успех или ошибку. В потоке `server` `pam_wssh` сам обрабатывает `pam_sm_setcred` и обязан возвращать `PAM_SUCCESS`, поэтому строка остаётся без `ignore=ignore`.
 9. Пишет `/etc/ssh/sshd_config.d/10-wssh.conf`:
    ```
    # managed by wssh install.sh

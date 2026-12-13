@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Integration tests (SPEC 10 "Этап 1a" and "Этап 1b", SPEC 8.6).
+# Integration tests (SPEC 10 "Этап 1a", "Этап 1b" and "Этап 2", SPEC 8.6).
 #
 # A Debian 12 sshd container is set up only through install.sh, served over
 # HTTP from the client container; the client logs in with wssh built with
@@ -25,6 +25,11 @@ readonly ADDR0=eip155:0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266
 readonly KEY1=59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d
 readonly ADDR1=eip155:0x70997970c51812dc3a010c7d01b50e0d17dc79c8
 readonly ALICE_KEY=(-i /it/keys/alice -o IdentitiesOnly=yes)
+# devsigner's default Solana key is the ed25519 seed 32 x 0x01; seed 32 x 0x02
+# is a second Solana wallet.
+readonly SOL=(-e WSSH_DEVSIGNER_CHAIN=solana)
+readonly SOL_ADDR=solana:AKnL4NNf3DGWZJS6cPknBuEGnVsV4A4m5tgebLHaRSZ9
+readonly SOL_KEY2=0202020202020202020202020202020202020202020202020202020202020202
 
 ARCH=""
 CLIENT=""
@@ -266,6 +271,9 @@ set_conf() {
 
 b64url() { base64 -w0 | tr '+/' '-_' | tr -d '='; }
 
+# docker exec options for `wssh devsigner-sign` in direct().
+SIGNER_ENV=()
+
 # direct NAME REASON EDIT [SIGN_EDIT]: a server-flow challenge from the
 # installed wallet-verify, changed by the sed expression EDIT (a compromised
 # module or a relay), signed by the devsigner on the client and handed to
@@ -280,7 +288,7 @@ direct() {
 		bad "$name (SIGN_EDIT changed nothing)"
 		return
 	fi
-	resp=$(printf '%s' "$signed" | docker exec -i "$CLIENT" wssh devsigner-sign)
+	resp=$(printf '%s' "$signed" | docker exec -i "${SIGNER_ENV[@]}" "$CLIENT" wssh devsigner-sign)
 	out=$(printf '%s\n%s\n' "$(printf '%s' "$msg" | b64url)" "$resp" |
 		docker exec -i -e PAM_USER=alice -e PAM_RHOST=client "$SERVER" wallet-verify verify-challenge 2>&1) || rc=$?
 	if [[ -z $reason ]]; then
@@ -520,6 +528,54 @@ server_flow_checks() {
 	plain "after uninstall: plain SSH key login" ok "${ALICE_KEY[@]}" alice@server
 }
 
+solana_checks() {
+	section "Solana (stage 2): server flow, installed with 'wssh install-cmd' from a Solana wallet"
+	start_server UTC
+	local cmd f
+	cmd=$(docker exec "${SOL[@]}" "$CLIENT" wssh install-cmd --user alice --breakglass-user rescue 2>/dev/null)
+	has "install-cmd allows the Solana account" "$cmd" "--address $SOL_ADDR"
+	with_tty "install-cmd output runs unchanged" 0 "wssh is installed" y "$cmd"
+	expect_eq "allowlist has the Solana account as is (base58 keeps its case)" \
+		"$(count_lines /home/alice/.ssh/authorized_addresses "$SOL_ADDR")" 1
+	for f in raw offchain-v0 offchain-v0-ledger offchain-v1; do
+		login "server flow, wallet signs $f" ok "result=allow*sig=$f" \
+			"${SOL[@]}" -e "WSSH_DEVSIGNER_SOLANA_FORMAT=$f" -- "${ALICE_KEY[@]}" alice@server
+	done
+	login "Solana account not in the allowlist" fail "is not in the allowlist of alice" \
+		"${SOL[@]}" -e "WSSH_DEVSIGNER_KEY=$SOL_KEY2" -- "${ALICE_KEY[@]}" alice@server
+	plain "SSH key alone is not enough" fail "${ALICE_KEY[@]}" alice@server
+	cli rm -f /tmp/solresp
+	login "record a Solana answer" ok "result=allow" "${SOL[@]}" -e WSSH_DEVSIGNER_RECORD=/tmp/solresp -- "${ALICE_KEY[@]}" alice@server
+	login "old Solana answer to a new challenge" fail "bad signature" "${SOL[@]}" -e WSSH_DEVSIGNER_REPLAY=/tmp/solresp -- "${ALICE_KEY[@]}" alice@server
+	SIGNER_ENV=("${SOL[@]}")
+	direct "Solana: unchanged challenge, signed: allowed" "" ""
+	direct "Solana: user changed to bob" "another user" 's/\nuser: alice\n/\nuser: bob\n/'
+	direct "Solana: signed bytes differ from the challenge" "bad signature" "" 's/[0-9a-f]\{8\}$/00000000/'
+	SIGNER_ENV=()
+
+	section "Solana: client flow, both namespaces in one allowlist"
+	pipe "switch to --flow client, add an EVM wallet" 0 "flow: client" -- \
+		--flow client --user alice --address "$SOL_ADDR" --address "$ADDR0" --breakglass-user rescue --yes
+	for f in raw offchain-v1; do
+		login "client flow, wallet signs $f" ok "flow=client*result=allow*sig=$f" \
+			"${SOL[@]}" -e "WSSH_DEVSIGNER_SOLANA_FORMAT=$f" -- "${ALICE_KEY[@]}" alice@server
+	done
+	login "client flow, EVM wallet in the same allowlist" ok "result=allow*sig=personal_sign" -- "${ALICE_KEY[@]}" alice@server
+	login "client flow, Solana, expired ts" fail "timestamp outside max_skew" \
+		"${SOL[@]}" -e WSSH_DEVSIGNER_TS_OFFSET=-600 -- "${ALICE_KEY[@]}" alice@server
+	login "client flow, Solana, signed for another user" fail "bad signature" \
+		"${SOL[@]}" -e WSSH_DEVSIGNER_USER=bob -- "${ALICE_KEY[@]}" alice@server
+
+	section "Solana: install.sh address checks"
+	pipe "--add-address with a Solana key of 31 bytes" fail "nor solana:<base58 public key>" -- \
+		--add-address alice solana:7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAa
+	pipe "--add-address with the system program (not a wallet key)" fail "nor solana:<base58 public key>" -- \
+		--add-address alice solana:11111111111111111111111111111111
+	pipe "--add-address a second Solana wallet" 0 "allowed" -- \
+		--add-address alice solana:7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAaKv
+	expect_eq "added as is" "$(count_lines /home/alice/.ssh/authorized_addresses solana:7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAaKv)" 1
+}
+
 main() {
 	trap cleanup EXIT
 	build
@@ -528,6 +584,7 @@ main() {
 	server_flow_checks
 	client_flow_checks
 	wallet_mode_checks
+	solana_checks
 	printf '\n%d passed, %d failed\n' "$PASS" "${#FAILED[@]}"
 	if ((${#FAILED[@]} > 0)); then
 		printf '  failed: %s\n' "${FAILED[@]}"

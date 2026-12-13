@@ -26,12 +26,13 @@ func TestParse(t *testing.T) {
 eip155:0x9B2055D370F73EC7D8A03E965129118DC8F5BF83   Tangem
 
 eip155:0x1234567890abcdef1234567890abcdef12345678	MetaMask laptop
-solana:7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAaKv  future
+solana:7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAaKv  Phantom
+near:alice.near  future
 garbage line here
   # indented comment
 eip155:0xshort
 `))
-	if l.Len() != 2 {
+	if l.Len() != 3 {
 		t.Fatalf("Len = %d", l.Len())
 	}
 	if !l.Contains(mustID(t, tangem)) {
@@ -39,6 +40,9 @@ eip155:0xshort
 	}
 	if !l.Contains(mustID(t, "eip155:0x1234567890ABCDEF1234567890abcdef12345678")) {
 		t.Fatal("metamask address not found")
+	}
+	if !l.Contains(mustID(t, "solana:7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAaKv")) {
+		t.Fatal("solana account not found")
 	}
 	if l.Contains(mustID(t, "eip155:0x0000000000000000000000000000000000000001")) {
 		t.Fatal("unexpected match")

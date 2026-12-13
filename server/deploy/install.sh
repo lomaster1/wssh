@@ -47,7 +47,9 @@ readonly PAM_MARK="  # wssh"
 readonly PLACEHOLDER_USER="CHANGE_ME"
 
 readonly USER_RE='^[a-z_][a-z0-9_.-]{0,31}$'
-readonly ADDR_RE='^eip155:0x[0-9a-fA-F]{40}$'
+readonly EVM_ADDR_RE='^eip155:0x[0-9a-fA-F]{40}$'
+readonly SOLANA_ADDR_RE='^solana:[1-9A-HJ-NP-Za-km-z]{32,44}$'
+readonly BASE58_ALPHABET='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
 readonly NAME_RE='^[A-Za-z0-9._-]{1,64}$'
 
 # Options.
@@ -121,11 +123,44 @@ need_value() {
 
 valid_user() { [[ $1 =~ $USER_RE ]]; }
 
+# base58_len S: how many bytes the base58 string S decodes to (S has only
+# alphabet characters). Long arithmetic on little-endian base-256 digits.
+base58_len() {
+	local s=$1 i j d carry zeros=0 lead=1 prefix
+	local -a n=()
+	for ((i = 0; i < ${#s}; i++)); do
+		prefix=${BASE58_ALPHABET%%"${s:i:1}"*}
+		d=${#prefix}
+		if ((lead && d == 0)); then
+			zeros=$((zeros + 1))
+			continue
+		fi
+		lead=0
+		carry=$d
+		for ((j = 0; j < ${#n[@]}; j++)); do
+			carry=$((n[j] * 58 + carry))
+			n[j]=$((carry & 255))
+			carry=$((carry >> 8))
+		done
+		while ((carry > 0)); do
+			n+=($((carry & 255)))
+			carry=$((carry >> 8))
+		done
+	done
+	printf '%d' $((zeros + ${#n[@]}))
+}
+
+# normalize_addr ADDR: the canonical allowlist form. EVM addresses are
+# lowercased; Solana accounts are base58 public keys and keep their case
+# (wallet-verify also rejects keys that are not valid curve points).
 normalize_addr() {
-	if [[ ! $1 =~ $ADDR_RE ]]; then
-		die "address '$1' is not eip155:0x followed by 40 hex digits"
+	if [[ $1 =~ $EVM_ADDR_RE ]]; then
+		printf '%s' "${1,,}"
+	elif [[ $1 =~ $SOLANA_ADDR_RE ]] && [[ $(base58_len "${1#solana:}") == 32 && ${1#solana:} != 11111111111111111111111111111111 ]]; then
+		printf '%s' "$1"
+	else
+		die "address '$1' is neither eip155:0x followed by 40 hex digits nor solana:<base58 public key>"
 	fi
-	printf '%s' "${1,,}"
 }
 
 valid_seconds() { [[ $1 =~ ^[0-9]{1,4}$ ]] && ((10#$1 >= 1 && 10#$1 <= 3600)); }

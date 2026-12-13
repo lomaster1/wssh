@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
-	"net/url"
 	"time"
 )
 
@@ -67,12 +66,8 @@ func relayJWT(key ed25519.PrivateKey, sub, aud string, iat time.Time, ttl time.D
 	return input + "." + enc.EncodeToString(ed25519.Sign(key, []byte(input))), nil
 }
 
-// pairingURI is the wc: URI shown as a QR code.
+// pairingURI is the wc: URI shown as a QR code, with the parameters in the
+// same order as the JS SDK's formatUri.
 func pairingURI(symKey []byte, expiry int64) string {
-	q := url.Values{}
-	q.Set("relay-protocol", "irn")
-	q.Set("symKey", fmt.Sprintf("%x", symKey))
-	q.Set("expiryTimestamp", fmt.Sprint(expiry))
-	// Wallets parse the query, so the parameter order does not matter.
-	return "wc:" + topicOf(symKey) + "@2?" + q.Encode()
+	return fmt.Sprintf("wc:%s@2?relay-protocol=irn&symKey=%x&expiryTimestamp=%d", topicOf(symKey), symKey, expiry)
 }

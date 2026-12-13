@@ -97,7 +97,7 @@ func TestBase58(t *testing.T) {
 func TestPairingURI(t *testing.T) {
 	key := bytes.Repeat([]byte{0x33}, 32)
 	got := pairingURI(key, 1700000300)
-	want := "wc:" + topicOf(key) + "@2?expiryTimestamp=1700000300&relay-protocol=irn&symKey=" + hex.EncodeToString(key)
+	want := "wc:" + topicOf(key) + "@2?relay-protocol=irn&symKey=" + hex.EncodeToString(key) + "&expiryTimestamp=1700000300"
 	if got != want {
 		t.Fatalf("got %s\nwant %s", got, want)
 	}
@@ -164,7 +164,7 @@ func TestVectors(t *testing.T) {
 		}
 	}
 
-	if got := pairingURI(unhex(v.URI.SymKey), v.URI.ExpiryTimestamp); !sameURI(got, v.URI.URI) {
+	if got := pairingURI(unhex(v.URI.SymKey), v.URI.ExpiryTimestamp); got != v.URI.URI {
 		t.Errorf("URI = %s, want %s", got, v.URI.URI)
 	}
 
@@ -173,29 +173,6 @@ func TestVectors(t *testing.T) {
 	if err != nil || jwt != v.JWT.JWT {
 		t.Errorf("JWT = %s, want %s", jwt, v.JWT.JWT)
 	}
-}
-
-// sameURI compares wc: URIs ignoring the order of query parameters.
-func sameURI(a, b string) bool {
-	split := func(s string) (string, map[string]bool) {
-		head, q, _ := strings.Cut(s, "?")
-		m := map[string]bool{}
-		for _, kv := range strings.Split(q, "&") {
-			m[kv] = true
-		}
-		return head, m
-	}
-	ha, qa := split(a)
-	hb, qb := split(b)
-	if ha != hb || len(qa) != len(qb) {
-		return false
-	}
-	for k := range qa {
-		if !qb[k] {
-			return false
-		}
-	}
-	return true
 }
 
 func testOpts(f *fakeRelay, updates *[]*Session) Options {

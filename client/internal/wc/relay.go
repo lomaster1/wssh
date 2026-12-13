@@ -111,10 +111,8 @@ func (r *relay) fail(err error) {
 	}
 	r.closed = true
 	r.err = err
-	for id, ch := range r.pending {
-		close(ch)
-		delete(r.pending, id)
-	}
+	// Pending calls are released by r.done. Their channels are not closed:
+	// readLoop may be about to deliver a response into one of them.
 	r.mu.Unlock()
 	close(r.done)
 	_ = r.ws.Close(websocket.StatusNormalClosure, "")
@@ -165,10 +163,7 @@ func (r *relay) call(ctx context.Context, method string, params any) (json.RawMe
 		return nil, fmt.Errorf("relay %s: %w", method, err)
 	}
 	select {
-	case resp, ok := <-ch:
-		if !ok {
-			return nil, r.Err()
-		}
+	case resp := <-ch:
 		if resp.err != nil {
 			return nil, fmt.Errorf("relay %s: %w", method, resp.err)
 		}
@@ -235,7 +230,10 @@ func (r *relay) readLoop() {
 			ch := r.pending[id]
 			r.mu.Unlock()
 			if ch != nil {
-				ch <- rpcResponse{result: f.Result, err: f.Error}
+				select { // buffered; a duplicate response is dropped
+				case ch <- rpcResponse{result: f.Result, err: f.Error}:
+				default:
+				}
 			}
 			continue
 		}

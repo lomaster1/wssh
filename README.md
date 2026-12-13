@@ -1,8 +1,8 @@
 # wssh: SSH login confirmed by a crypto wallet signature
 
-> **Status: stage 1a.** Ethereum wallets, `--flow client`. The `server` flow
-> (`pam_wssh.so`, random challenge) comes in stage 1b. The specification is in
-> [SPEC.md](SPEC.md) (in Russian).
+> **Status: stage 1b.** Ethereum wallets, both signature flows: `--flow server`
+> (default: `pam_wssh.so`, random challenge) and `--flow client`. The
+> specification is in [SPEC.md](SPEC.md) (in Russian).
 
 `wssh deploy@server` sends a signature request to your wallet: MetaMask, Tangem or
 any other WalletConnect wallet. You confirm it on the phone and are logged in. The
@@ -25,13 +25,14 @@ Two independent settings, both chosen at install time.
 
 | `--flow` | Who writes it | Server side | Phishing resistance |
 |---|---|---|---|
+| `server` (default) | the server, random challenge | `pam_wssh.so` (small Rust module) + `wallet-verify` | strong: only a real-time relay works |
 | `client` | the client | `pam_exec` + `wallet-verify` (Go only) | weak: the message is predictable, a malicious site can ask you to sign it in advance |
-| `server` (stage 1b) | the server, random challenge | `pam_wssh.so` + `wallet-verify` | strong: only a real-time relay works |
 
-**Recommendation:** `--auth 2fa`. It closes phishing in both flows: a signature
-is useless without your SSH key. Once stage 1b is released, use
-`--auth 2fa --flow server`. `--auth wallet --flow client` is refused unless you
-pass `--force-weak`. See [docs/SECURITY.md](docs/SECURITY.md).
+**Recommendation:** `--auth 2fa --flow server` (the defaults). `2fa` closes
+phishing in both flows: a signature is useless without your SSH key. Use
+`--flow client` only where no PAM module may be installed.
+`--auth wallet --flow client` is refused unless you pass `--force-weak`. See
+[docs/SECURITY.md](docs/SECURITY.md).
 
 ## Quick start
 
@@ -89,13 +90,14 @@ wssh show-fingerprint deploy@server  # what will be signed
 ```
 
 `wssh` runs your system `ssh`. When sshd asks for the wallet check, `wssh`
-sends a `personal_sign` request to the wallet, checks the signature locally and
-answers. The wallet shows a readable message:
+checks the server's challenge (its host key against `known_hosts`, the login
+name, the time), sends a `personal_sign` request to the wallet, checks the
+signature locally and answers. The wallet shows a readable message:
 
 ```
 wssh login v1
 Sign only if you just ran wssh yourself
-flow: client
+flow: server
 server: server.example.com
 host: SHA256:…
 user: deploy
@@ -124,14 +126,14 @@ The session is kept in `~/.config/wssh/session.json` (mode 0600) and reused; a
 new QR code is needed only when it expires or the wallet disconnects.
 
 Server config `/etc/wssh/wssh.conf` is written by install.sh. Denials are
-logged with the reason to `authpriv`: `journalctl -t wallet-verify`.
+logged with the reason to `authpriv`: `journalctl -t wallet-verify -t pam_wssh`.
 
 ## Repository layout
 
 | Path | What |
 |---|---|
 | `shared/` | Go module shared by client and server: wire formats (`proto`), EVM signature check (`chains/evm`), account IDs (`account`), test vectors |
-| `server/` | `wallet-verify` (Go), `pam_wssh.so` (Rust, `server/pam`, stage 1b), `install.sh` (`server/deploy`) |
+| `server/` | `wallet-verify` (Go), `pam_wssh.so` (Rust, `server/pam`), `install.sh` (`server/deploy`) |
 | `client/` | `wssh` (Go), including a minimal WalletConnect v2 implementation (`client/internal/wc`) |
 | `test/integration/` | End-to-end tests in Docker: Debian 12 sshd set up by install.sh, wssh with a test signer |
 | `test/pam-proto/` | Stage 0 PAM prototype checked against real sshd |

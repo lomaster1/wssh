@@ -19,7 +19,7 @@ CLIENT_TARGETS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
 SHELL_SCRIPTS := server/deploy/install.sh server/deploy/render-install.sh \
                  .github/scripts/check-deps.sh test/pam-proto/*.sh \
-                 test/integration/*.sh
+                 test/integration/*.sh server/pam/build-release.sh
 
 .PHONY: all build test lint fmt dist clean clean-dist check-deps pam-proto \
         go-test rust-test go-lint rust-lint shell-lint
@@ -66,8 +66,8 @@ fmt:
 
 ## dist: release artifacts in dist/ (SPEC 10, stage 0)
 ##   wallet-verify-linux-{amd64,arm64}, wssh-{linux,darwin}-{amd64,arm64},
+##   pam_wssh-linux-{amd64,arm64}.so (built in Docker against glibc 2.35),
 ##   install.sh with embedded version, sums and tmpfiles snippet, SHA256SUMS.
-##   pam_wssh-linux-{amd64,arm64}.so join in stage 1b.
 dist: clean-dist
 	@mkdir -p $(DIST)
 	@set -e; for arch in $(SERVER_ARCHES); do \
@@ -85,11 +85,12 @@ dist: clean-dist
 	@set -e; for f in $(DIST)/wssh-*; do \
 		if $(GO) version -m $$f | grep -q 'devsigner'; then echo "$$f was built with devsigner" >&2; exit 1; fi; \
 	done
+	server/pam/build-release.sh $(DIST) $(SERVER_ARCHES)
 	server/deploy/render-install.sh '$(VERSION)' $(DIST) $(DIST)/install.sh '$(RELEASE_BASE_URL)'
-	cd $(DIST) && sha256sum wallet-verify-* wssh-* install.sh $$(ls pam_wssh-* 2>/dev/null) > SHA256SUMS
+	cd $(DIST) && sha256sum wallet-verify-* wssh-* pam_wssh-* install.sh > SHA256SUMS
 	@cat $(DIST)/SHA256SUMS
 
-## integration: stage 1a end-to-end tests: sshd set up by install.sh in Docker
+## integration: end-to-end tests (both flows): sshd set up by install.sh in Docker
 integration:
 	GO=$(GO) test/integration/run.sh
 

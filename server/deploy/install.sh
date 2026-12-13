@@ -53,7 +53,8 @@ readonly NAME_RE='^[A-Za-z0-9._-]{1,64}$'
 # Options.
 MODE="install" # install | add | uninstall
 AUTH="2fa"
-FLOW="client" # becomes "server" in stage 1b
+FLOW="server"
+PAM_DIR="" # directory of pam_unix.so, found by find_pam_dir
 BREAKGLASS=""
 NO_BREAKGLASS=0
 FORCE_WEAK=0
@@ -91,7 +92,8 @@ usage: install.sh [options]
 
 Install:
   --auth 2fa|wallet|either     login scheme (default 2fa: SSH key and wallet)
-  --flow client                who composes the signed message (this version: client)
+  --flow server|client         who writes the signed message (default server: a random
+                               challenge; client: the client, weaker against phishing)
   --breakglass-user NAME       emergency user who logs in with an SSH key only
   --no-breakglass              explicitly run without an emergency user
   --force-weak                 allow --auth wallet --flow client (phishing-prone)
@@ -237,9 +239,6 @@ parse_args() {
 }
 
 validate_install_options() {
-	if [[ $FLOW == server ]]; then
-		die "--flow server needs pam_wssh.so, which this release ($WSSH_VERSION) does not ship yet; use --flow client"
-	fi
 	if [[ $BREAKGLASS == "$PLACEHOLDER_USER" ]]; then
 		die "--breakglass-user is still the placeholder CHANGE_ME: replace it with an existing user who logs in with an SSH key (used when the wallet is unavailable)"
 	fi
@@ -355,11 +354,30 @@ fetch_binary() {
 
 fetch_binaries() {
 	fetch_binary wallet_verify "wallet-verify-linux-$ARCH"
+	if [[ $FLOW == server ]]; then
+		fetch_binary pam_wssh "pam_wssh-linux-$ARCH.so"
+	fi
 }
 
 install_binaries() {
 	install -o root -g root -m 0755 "$WORKDIR/wallet-verify-linux-$ARCH" "$VERIFIER_PATH"
 	log "installed $VERIFIER_PATH"
+	if [[ $FLOW == server ]]; then
+		install -o root -g root -m 0644 "$WORKDIR/pam_wssh-linux-$ARCH.so" "$PAM_DIR/pam_wssh.so"
+		log "installed $PAM_DIR/pam_wssh.so"
+	fi
+}
+
+# find_pam_dir: the directory of pam_unix.so, where PAM looks for modules.
+find_pam_dir() {
+	local d
+	for d in /lib/*-linux-gnu*/security /usr/lib/*-linux-gnu*/security /lib/security /usr/lib/security; do
+		if [[ -f $d/pam_unix.so ]]; then
+			PAM_DIR=$(cd "$d" && pwd -P)
+			return 0
+		fi
+	done
+	die "pam_unix.so not found; cannot tell where PAM modules live"
 }
 
 # --- configuration -----------------------------------------------------------------
@@ -474,8 +492,14 @@ replace_file() {
 # the login ("pam_setcred(): Permission denied"). During pam_authenticate
 # pam_exec without a type= option returns only SUCCESS or an error, so the
 # wallet check cannot be skipped.
+# pam_wssh answers PAM_SUCCESS to pam_setcred itself, so its line keeps the
+# plain [success=done default=die] (SPEC 8.3).
 pam_line() {
-	printf 'auth [success=done ignore=ignore default=die] pam_exec.so expose_authtok quiet %s verify%s' "$VERIFIER_PATH" "$PAM_MARK"
+	if [[ $FLOW == server ]]; then
+		printf 'auth [success=done default=die] pam_wssh.so verifier=%s config=%s%s' "$VERIFIER_PATH" "$CONFIG_PATH" "$PAM_MARK"
+	else
+		printf 'auth [success=done ignore=ignore default=die] pam_exec.so expose_authtok quiet %s verify%s' "$VERIFIER_PATH" "$PAM_MARK"
+	fi
 }
 
 # Drops every line ending with the wssh marker.
@@ -638,6 +662,9 @@ add_addresses() {
 print_plan() {
 	log "plan:"
 	log "  install $VERIFIER_PATH (wallet-verify $WSSH_VERSION, linux/$ARCH)"
+	if [[ $FLOW == server ]]; then
+		log "  install $PAM_DIR/pam_wssh.so"
+	fi
 	log "  write $CONFIG_PATH and $TMPFILES_PATH"
 	log "  insert the wallet check into $PAM_SSHD (flow: $FLOW)"
 	log "  write $SSHD_DROPIN (AuthenticationMethods $(auth_methods))"
@@ -655,6 +682,7 @@ do_install() {
 	check_system
 	check_rendered
 	detect_arch
+	find_pam_dir
 	check_breakglass_user
 	local i
 	for i in "${!ALLOW_USERS[@]}"; do
@@ -716,7 +744,7 @@ do_uninstall() {
 	rm -f "$VERIFIER_PATH" "$CONFIG_PATH" "$TMPFILES_PATH"
 	rmdir "$CONFIG_DIR" 2>/dev/null || true
 	local so
-	for so in /lib/*/security/pam_wssh.so /usr/lib/*/security/pam_wssh.so; do
+	for so in /lib/*/security/pam_wssh.so /usr/lib/*/security/pam_wssh.so /lib/security/pam_wssh.so /usr/lib/security/pam_wssh.so; do
 		if [[ -e $so ]]; then rm -f "$so"; fi
 	done
 	log "wssh removed"

@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/hex"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/lomaster1/wssh/shared/account"
+	"github.com/lomaster1/wssh/shared/chains/solana"
 )
 
 func TestParseGlobal(t *testing.T) {
@@ -77,12 +81,28 @@ func TestNormalizeSignature(t *testing.T) {
 		"0X" + body + "00":                  "0x" + body + "1b",
 		"0x" + body + "01":                  "0x" + body + "1c",
 	} {
-		got, err := normalizeSignature(in)
+		got, err := normalizeSignature("eip155", in)
 		if err != nil || got != want {
 			t.Errorf("normalizeSignature(%q) = %q, %v", in, got, err)
 		}
 	}
-	if _, err := normalizeSignature("0x1234"); err == nil {
+	if _, err := normalizeSignature("eip155", "0x1234"); err == nil {
 		t.Fatal("short signature accepted")
+	}
+}
+
+func TestNormalizeSolanaSignature(t *testing.T) {
+	raw := bytes.Repeat([]byte{0x5a}, 64)
+	want := solana.EncodeBase58(raw)
+	for _, in := range []string{want, " " + want + "\n", hex.EncodeToString(raw), "0x" + hex.EncodeToString(raw),
+		base64.StdEncoding.EncodeToString(raw)} {
+		if got, err := normalizeSignature("solana", in); err != nil || got != want {
+			t.Errorf("normalizeSignature(%q) = %q, %v", in, got, err)
+		}
+	}
+	for _, in := range []string{"", solana.EncodeBase58(raw[:63]), hex.EncodeToString(raw[:63]), "0x" + strings.Repeat("ab", 65)} {
+		if _, err := normalizeSignature("solana", in); err == nil {
+			t.Errorf("accepted %q", in)
+		}
 	}
 }

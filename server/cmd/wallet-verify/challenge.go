@@ -12,7 +12,7 @@ import (
 	"github.com/lomaster1/wssh/server/internal/pamio"
 	"github.com/lomaster1/wssh/server/internal/syslog"
 	"github.com/lomaster1/wssh/shared/account"
-	"github.com/lomaster1/wssh/shared/chains/evm"
+	"github.com/lomaster1/wssh/shared/chains"
 	"github.com/lomaster1/wssh/shared/proto"
 )
 
@@ -77,8 +77,9 @@ func readChallengeInput(r io.Reader) (string, string, error) {
 }
 
 // verifyServer runs the server-flow checks of SPEC 4.4, strictly in order,
-// and returns the allowed account.
-func (e *env) verifyServer(cfg *config.Config, user, encoded, response string) (account.ID, error) {
+// and returns the allowed account. How the signature was made goes to
+// fields["sig"].
+func (e *env) verifyServer(cfg *config.Config, user, encoded, response string, fields syslog.Fields) (account.ID, error) {
 	// 1. Both lines, lengths.
 	if len(response) > proto.MaxResponseLen {
 		return account.ID{}, deny("malformed response")
@@ -123,9 +124,11 @@ func (e *env) verifyServer(cfg *config.Config, user, encoded, response string) (
 	}
 	id := account.ID{Namespace: r.Namespace, Account: r.Account}
 	// 5. Signature over the challenge bytes as they are.
-	if err := evm.Verify(msg, r.Signature, r.Account); err != nil {
+	sigfmt, err := chains.Verify(id, msg, r.Signature)
+	if err != nil {
 		return id, deny("bad signature (signed another challenge, or wrong account)")
 	}
+	fields["sig"] = sigfmt
 	// 6. Allowlist.
 	if err := checkAllowlist(e, cfg, user, id); err != nil {
 		return id, err
@@ -156,7 +159,7 @@ func (e *env) cmdVerifyChallenge(opts options, stdin io.Reader) error {
 		if err != nil {
 			return account.ID{}, deny("malformed input: %v", err)
 		}
-		return e.verifyServer(cfg, pe.User, c, resp)
+		return e.verifyServer(cfg, pe.User, c, resp, fields)
 	}()
 	if err != nil {
 		fields["result"], fields["reason"] = "deny", err.Error()

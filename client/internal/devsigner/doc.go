@@ -5,7 +5,11 @@
 //
 // Environment (devsigner builds only):
 //
-//	WSSH_DEVSIGNER_KEY         hex secp256k1 private key (default: Hardhat account #0)
+//	WSSH_DEVSIGNER_CHAIN       eip155 (default) or solana
+//	WSSH_DEVSIGNER_KEY         hex secp256k1 private key (default: Hardhat account #0),
+//	                           or for solana a hex ed25519 seed (default: 32 bytes of 0x01)
+//	WSSH_DEVSIGNER_SOLANA_FORMAT  envelope a Solana wallet signs: raw (default),
+//	                           offchain-v0, offchain-v0-ledger, offchain-v1
 //	WSSH_DEVSIGNER_TS_OFFSET   seconds added to the message timestamp
 //	WSSH_DEVSIGNER_HOST        host fingerprint to sign instead of the real one
 //	WSSH_DEVSIGNER_SERVER      server name to sign instead of the real one

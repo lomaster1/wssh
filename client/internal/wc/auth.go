@@ -5,8 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"math/big"
 	"time"
+
+	"github.com/lomaster1/wssh/shared/chains/solana"
 )
 
 // didKey encodes an ed25519 public key as did:key: multicodec 0xed01 and
@@ -18,25 +19,7 @@ func didKey(pub ed25519.PublicKey) string {
 
 const base58Alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
-func base58(b []byte) string {
-	n := new(big.Int).SetBytes(b)
-	radix, mod := big.NewInt(58), new(big.Int)
-	var out []byte
-	for n.Sign() > 0 {
-		n.DivMod(n, radix, mod)
-		out = append(out, base58Alphabet[mod.Int64()])
-	}
-	for _, c := range b {
-		if c != 0 {
-			break
-		}
-		out = append(out, '1')
-	}
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
-	}
-	return string(out)
-}
+func base58(b []byte) string { return solana.EncodeBase58(b) }
 
 // relayJWT is the relay auth token: header {alg: EdDSA, typ: JWT}, claims
 // {iss: did:key, sub, aud: relay URL, iat, exp}, base64url without padding.

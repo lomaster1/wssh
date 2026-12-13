@@ -41,6 +41,7 @@ jobs:
           go test ./shared/account -run '^$' -fuzz '^FuzzParse$' -fuzztime 15s
           go test ./server/internal/config -run '^$' -fuzz '^FuzzParse$' -fuzztime 15s
           go test ./server/internal/allowlist -run '^$' -fuzz '^FuzzParse$' -fuzztime 15s
+          go test ./shared/chains/solana -run '^$' -fuzz '^FuzzVerify$' -fuzztime 15s
 
   shell:
     runs-on: ubuntu-latest
@@ -72,7 +73,7 @@ jobs:
           cargo audit
 
   integration:
-    # SPEC 10: Debian 12 sshd set up by install.sh (both flows), wssh with devsigner.
+    # SPEC 10: Debian 12 sshd set up by install.sh (both flows, EVM and Solana), wssh with devsigner.
     runs-on: ubuntu-latest
     needs: [go, shell]
     steps:

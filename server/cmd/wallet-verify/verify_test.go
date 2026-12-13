@@ -19,6 +19,7 @@ import (
 	"github.com/lomaster1/wssh/server/internal/replay"
 	"github.com/lomaster1/wssh/server/internal/syslog"
 	"github.com/lomaster1/wssh/shared/chains/evm"
+	"github.com/lomaster1/wssh/shared/chains/solana"
 	"github.com/lomaster1/wssh/shared/proto"
 )
 
@@ -46,6 +47,11 @@ func key(t *testing.T, h string) *secp256k1.PrivateKey {
 		t.Fatal(err)
 	}
 	return secp256k1.PrivKeyFromBytes(b)
+}
+
+// solKey is a test ed25519 key; solKey(1) is in the allowlist.
+func solKey(b byte) ed25519.PrivateKey {
+	return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{b}, 32))
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -80,7 +86,8 @@ func newFixture(t *testing.T) *fixture {
 	must(t, os.MkdirAll(filepath.Join(home, ".ssh"), 0o700))
 	must(t, os.Chmod(home, 0o755))
 	must(t, os.WriteFile(filepath.Join(home, ".ssh", "authorized_addresses"),
-		[]byte("# test\nsolana:future-entry\neip155:"+evm.Address(key(t, allowedKeyHex))+" test\n"), 0o600))
+		[]byte("# test\nnear:alice.near\neip155:"+evm.Address(key(t, allowedKeyHex))+" test\n"+
+			"solana:"+solana.Address(solKey(1))+" phantom\n"), 0o600))
 	savedLookup := allowlist.Lookup
 	allowlist.Lookup = func(string) (uint32, string, error) { return uid, home, nil }
 	t.Cleanup(func() { allowlist.Lookup = savedLookup })
@@ -146,7 +153,7 @@ func TestVerifyAllows(t *testing.T) {
 		t.Error("log contains the signature")
 	}
 	if !strings.Contains(logs, "unsupported namespace") {
-		t.Error("no warning for the solana entry")
+		t.Error("no warning for the near entry")
 	}
 }
 
@@ -201,7 +208,7 @@ func TestVerifyDenies(t *testing.T) {
 			input: func(*fixture) string { return strings.Repeat("v1:", 1000) }},
 		{name: "unsupported namespace", reason: "unsupported namespace",
 			input: func(f *fixture) string {
-				return strings.Replace(f.token(allowedKeyHex, nil), "v1:eip155:", "v1:solana:", 1)
+				return strings.Replace(f.token(allowedKeyHex, nil), "v1:eip155:", "v1:near:", 1)
 			}},
 		{name: "signature swapped to another account", reason: "bad signature",
 			input: func(f *fixture) string {

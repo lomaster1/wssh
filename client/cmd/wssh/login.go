@@ -18,7 +18,7 @@ import (
 	"github.com/lomaster1/wssh/client/internal/devsigner"
 	"github.com/lomaster1/wssh/client/internal/sshcfg"
 	"github.com/lomaster1/wssh/shared/account"
-	"github.com/lomaster1/wssh/shared/chains/evm"
+	"github.com/lomaster1/wssh/shared/chains"
 	"github.com/lomaster1/wssh/shared/proto"
 )
 
@@ -75,11 +75,11 @@ func (a *app) signChecked(ctx context.Context, w wallet, id account.ID, msg []by
 		}
 		return "", fmt.Errorf("wallet: %w", err)
 	}
-	sig, err := normalizeSignature(raw)
+	sig, err := normalizeSignature(id.Namespace, raw)
 	if err != nil {
 		return "", err
 	}
-	if err := evm.Verify(msg, sig, id.Account); err != nil {
+	if _, err := chains.Verify(id, msg, sig); err != nil {
 		return "", fmt.Errorf("the wallet's signature does not verify for %s; is the right account selected in the wallet?", id)
 	}
 	return sig, nil

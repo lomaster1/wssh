@@ -1,12 +1,15 @@
 package proto
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lomaster1/wssh/shared/chains/solana"
 )
 
 type vectorFile struct {
@@ -153,7 +156,7 @@ func TestInvalidVectors(t *testing.T) {
 
 func TestUnsupportedNamespaceIsDistinct(t *testing.T) {
 	vf := loadVectors(t)
-	tok := strings.Replace(vf.Valid[1].Token, "v1:eip155:", "v1:solana:", 1)
+	tok := strings.Replace(vf.Valid[1].Token, "v1:eip155:", "v1:near:", 1)
 	if _, err := ParseToken(tok); !errors.Is(err, ErrUnsupportedNamespace) {
 		t.Fatalf("err = %v", err)
 	}
@@ -270,6 +273,31 @@ func TestNormalizeUser(t *testing.T) {
 	for _, in := range []string{"", "1abc", "a b", "ä", strings.Repeat("a", 33)} {
 		if _, ok := NormalizeUser(in); ok {
 			t.Errorf("NormalizeUser(%q) accepted", in)
+		}
+	}
+}
+
+func TestSolanaCredentials(t *testing.T) {
+	const acct = "7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAaKv"
+	sig := solana.EncodeBase58(bytes.Repeat([]byte{7}, 64))
+	nonce := strings.Repeat("ab", 32)
+	tok := "v1:solana:" + acct + ":prod-1:1797084300:" + nonce + ":" + sig
+	got, err := ParseToken(tok)
+	if err != nil || got.Account != acct || got.Signature != sig || got.String() != tok {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if r, err := ParseResponse("v1:solana:" + acct + ":" + sig); err != nil || r.Namespace != "solana" {
+		t.Fatalf("%+v %v", r, err)
+	}
+	for _, bad := range []string{
+		"v1:solana:" + acct + ":" + solana.EncodeBase58(make([]byte, 63)), // short signature
+		"v1:solana:" + acct + ":0x" + strings.Repeat("ab", 64),            // hex signature
+		"v1:solana:" + strings.Repeat("z", 44) + ":" + sig,                // more than 32 bytes
+		"v1:solana:11111111111111111111111111111111:" + sig,               // small-order key
+		"v1:solana:" + acct + ":" + sig + ":extra",                        // extra is for NEAR
+	} {
+		if _, err := ParseResponse(bad); err == nil {
+			t.Errorf("accepted %q", bad)
 		}
 	}
 }

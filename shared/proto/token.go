@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/lomaster1/wssh/shared/account"
+	"github.com/lomaster1/wssh/shared/chains/solana"
 )
 
 // Limits of the PAM conversation (SPEC 3.2, 3.3).
@@ -49,9 +50,14 @@ func checkCredential(base error, ns, acct, sig string, hasExtra bool) error {
 		if !evmSigRe.MatchString(sig) {
 			return fmt.Errorf("%w: signature must be 0x followed by 130 lowercase hex digits", base)
 		}
-		if hasExtra {
-			return fmt.Errorf("%w: unexpected extra field for %s", base, ns)
+	case account.NamespaceSolana:
+		if _, err := solana.ParseSignature(sig); err != nil {
+			return fmt.Errorf("%w: signature must be 64 bytes in base58", base)
 		}
+	}
+	// extra is reserved for NEAR (SPEC 3.2).
+	if hasExtra {
+		return fmt.Errorf("%w: unexpected extra field for %s", base, ns)
 	}
 	return nil
 }
@@ -77,7 +83,7 @@ type Token struct {
 	TS        int64
 	Nonce     string
 	Signature string
-	Extra     string // reserved; must be empty in v1 for eip155
+	Extra     string // reserved for NEAR; must be empty for eip155 and solana
 }
 
 // String formats the token. It does not validate; use ParseToken on the

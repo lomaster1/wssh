@@ -119,6 +119,9 @@ func (w *wcWallet) Sign(ctx context.Context, id account.ID, msg []byte) (string,
 		}
 		w.client = c
 	}
+	if id.Namespace == account.NamespaceSolana {
+		return w.client.SolanaSignMessage(ctx, acct.ChainID, acct.Address, msg)
+	}
 	return w.client.PersonalSign(ctx, acct.ChainID, acct.Address, msg)
 }
 

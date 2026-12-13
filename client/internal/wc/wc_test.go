@@ -308,7 +308,7 @@ func TestPairNoAccounts(t *testing.T) {
 	w.accounts = nil
 	var updates []*Session
 	_, err := pairWith(t, ctx, f, w, testOpts(f, &updates))
-	if err == nil || !strings.Contains(err.Error(), "without any Ethereum account") {
+	if err == nil || !strings.Contains(err.Error(), "without any Ethereum or Solana account") {
 		t.Fatalf("err = %v", err)
 	}
 }

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -12,13 +14,15 @@ import (
 	"github.com/lomaster1/wssh/client/internal/devsigner"
 	"github.com/lomaster1/wssh/shared/account"
 	"github.com/lomaster1/wssh/shared/chains/evm"
+	"github.com/lomaster1/wssh/shared/chains/solana"
 )
 
 // wallet signs login messages: a WalletConnect session, or the devsigner in
 // test builds.
 type wallet interface {
 	Accounts(ctx context.Context) ([]account.ID, error)
-	// Sign returns a personal_sign signature as 0x-hex.
+	// Sign returns the wallet's signature as it sent it: personal_sign
+	// 0x-hex for eip155, solana_signMessage's string for solana.
 	Sign(ctx context.Context, id account.ID, msg []byte) (string, error)
 	Close() error
 }
@@ -71,9 +75,37 @@ func listIDs(ids []account.ID) string {
 	return strings.Join(s, ", ")
 }
 
-// normalizeSignature turns a wallet's personal_sign result into the token
-// form: 0x + 130 lowercase hex digits with v in {27, 28}.
-func normalizeSignature(sig string) (string, error) {
+// normalizeSignature turns a wallet's signature into the token form.
+func normalizeSignature(ns, sig string) (string, error) {
+	switch ns {
+	case account.NamespaceEIP155:
+		return normalizeEVM(sig)
+	case account.NamespaceSolana:
+		return normalizeSolana(sig)
+	}
+	return "", fmt.Errorf("unsupported namespace %q", ns)
+}
+
+// normalizeSolana accepts the signature as base58 (the documented form) or,
+// leniently, as hex or base64 of 64 bytes, and returns base58. The result
+// is verified locally afterwards, so leniency here cannot admit a bad one.
+func normalizeSolana(sig string) (string, error) {
+	s := strings.TrimSpace(sig)
+	if b, err := solana.ParseSignature(s); err == nil {
+		return solana.EncodeBase58(b), nil
+	}
+	if b, err := hex.DecodeString(strings.TrimPrefix(strings.TrimPrefix(s, "0x"), "0X")); err == nil && len(b) == 64 {
+		return solana.EncodeBase58(b), nil
+	}
+	if b, err := base64.StdEncoding.DecodeString(s); err == nil && len(b) == 64 {
+		return solana.EncodeBase58(b), nil
+	}
+	return "", fmt.Errorf("the wallet returned a malformed signature")
+}
+
+// normalizeEVM turns a personal_sign result into 0x + 130 lowercase hex
+// digits with v in {27, 28}.
+func normalizeEVM(sig string) (string, error) {
 	s := strings.TrimSpace(sig)
 	if strings.HasPrefix(s, "0X") {
 		s = "0x" + s[2:]

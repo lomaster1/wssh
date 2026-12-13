@@ -1,11 +1,12 @@
 # wssh: SSH login confirmed by a crypto wallet signature
 
-> **Status: stage 1b.** Ethereum wallets, both signature flows: `--flow server`
-> (default: `pam_wssh.so`, random challenge) and `--flow client`. The
-> specification is in [SPEC.md](SPEC.md) (in Russian).
+> **Status: stage 2.** Ethereum and Solana wallets, both signature flows:
+> `--flow server` (default: `pam_wssh.so`, random challenge) and
+> `--flow client`. The specification is in [SPEC.md](SPEC.md) (in Russian).
 
 `wssh deploy@server` sends a signature request to your wallet: MetaMask, Tangem or
-any other WalletConnect wallet. You confirm it on the phone and are logged in. The
+any other WalletConnect wallet, with an Ethereum (`personal_sign`) or Solana
+(`solana_signMessage`) account. You confirm it on the phone and are logged in. The
 server needs no SSH CA and no external service: like `authorized_keys`, but with
 wallet addresses in `~/.ssh/authorized_addresses`.
 
@@ -111,6 +112,7 @@ nonce: …
 wssh accounts                      # accounts of the wallet session
 wssh unpair                        # end the WalletConnect session
 install.sh --add-address deploy eip155:0x…   # allow one more wallet (no sshd changes)
+install.sh --add-address deploy solana:7S3P…  # Solana: the base58 public key, case as is
 install.sh --uninstall                       # remove (allowlists are kept)
 ```
 
@@ -132,12 +134,12 @@ logged with the reason to `authpriv`: `journalctl -t wallet-verify -t pam_wssh`.
 
 | Path | What |
 |---|---|
-| `shared/` | Go module shared by client and server: wire formats (`proto`), EVM signature check (`chains/evm`), account IDs (`account`), test vectors |
+| `shared/` | Go module shared by client and server: wire formats (`proto`), signature checks (`chains/evm`, `chains/solana`), account IDs (`account`), test vectors |
 | `server/` | `wallet-verify` (Go), `pam_wssh.so` (Rust, `server/pam`), `install.sh` (`server/deploy`) |
 | `client/` | `wssh` (Go), including a minimal WalletConnect v2 implementation (`client/internal/wc`) |
 | `test/integration/` | End-to-end tests in Docker: Debian 12 sshd set up by install.sh, wssh with a test signer |
 | `test/pam-proto/` | Stage 0 PAM prototype checked against real sshd |
-| `docs/` | [Security](docs/SECURITY.md), research: [WalletConnect](docs/research-walletconnect.md), [PAM in Rust](docs/research-pamsm.md) |
+| `docs/` | [Security](docs/SECURITY.md), research: [WalletConnect](docs/research-walletconnect.md), [PAM in Rust](docs/research-pamsm.md), [Solana signing](docs/research-solana.md) |
 
 ## Development
 

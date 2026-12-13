@@ -1,6 +1,7 @@
 package wc
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -20,6 +21,7 @@ import (
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 
 	"github.com/lomaster1/wssh/shared/chains/evm"
+	"github.com/lomaster1/wssh/shared/chains/solana"
 )
 
 // fakeRelay is an in-memory relay: topics, a mailbox per topic (delivered
@@ -189,6 +191,7 @@ type fakeWallet struct {
 	t        *testing.T
 	r        *relay
 	key      *secp256k1.PrivateKey
+	solKey   ed25519.PrivateKey
 	accounts []string
 	reject   bool // reject the proposal
 	declined bool // decline sign requests
@@ -215,8 +218,17 @@ func newFakeWalletAt(t *testing.T, relayURL, projectID string, seed []byte) *fak
 	t.Cleanup(func() { _ = r.Close() })
 	k, _ := hex.DecodeString("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80")
 	key := secp256k1.PrivKeyFromBytes(k)
-	return &fakeWallet{t: t, r: r, key: key, requests: make(chan rpc, 8),
+	return &fakeWallet{t: t, r: r, key: key, solKey: fakeSolanaKey, requests: make(chan rpc, 8),
 		accounts: []string{"eip155:1:0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"}}
+}
+
+// fakeSolanaKey is the fake wallet's Solana key.
+var fakeSolanaKey = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{3}, 32))
+
+// withSolana adds the Solana account to the wallet's approval.
+func (w *fakeWallet) withSolana() *fakeWallet {
+	w.accounts = append(w.accounts, SolanaChainMainnet+":"+solana.Address(w.solKey))
+	return w
 }
 
 func (w *fakeWallet) client() *Client { return &Client{r: w.r} }
@@ -270,8 +282,17 @@ func (w *fakeWallet) connect(ctx context.Context, uri string) error {
 	if _, err := w.r.subscribe(ctx, w.sessTopic); err != nil {
 		return err
 	}
+	approved := map[string]namespace{}
+	for _, a := range w.accounts {
+		ns, _, _ := strings.Cut(a, ":")
+		n := approved[ns]
+		n.Accounts = append(n.Accounts, a)
+		n.Methods = map[string][]string{"eip155": {"personal_sign"}, "solana": {"solana_signMessage"}}[ns]
+		n.Events = []string{}
+		approved[ns] = n
+	}
 	settle, _ := json.Marshal(settleParams{
-		Namespaces: map[string]namespace{"eip155": {Accounts: w.accounts, Methods: []string{"personal_sign"}, Events: []string{}}},
+		Namespaces: approved,
 		Controller: peer{PublicKey: hex.EncodeToString(self.PublicKey().Bytes()), Metadata: Metadata{Name: "Fake Wallet"}},
 		Expiry:     time.Now().Add(7 * 24 * time.Hour).Unix(),
 	})
@@ -282,7 +303,8 @@ func (w *fakeWallet) connect(ctx context.Context, uri string) error {
 	return nil
 }
 
-// serve answers personal_sign requests on the session topic.
+// serve answers personal_sign and solana_signMessage requests on the
+// session topic.
 func (w *fakeWallet) serve() {
 	c := w.client()
 	ctx := context.Background()
@@ -300,18 +322,34 @@ func (w *fakeWallet) serve() {
 		w.requests <- m
 		var p struct {
 			Request struct {
-				Method string   `json:"method"`
-				Params []string `json:"params"`
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
 			} `json:"request"`
 			ChainID string `json:"chainId"`
 		}
 		_ = json.Unmarshal(m.Params, &p)
-		if w.declined || p.Request.Method != "personal_sign" || len(p.Request.Params) != 2 {
+		var res []byte
+		switch p.Request.Method {
+		case "personal_sign":
+			var params []string
+			if json.Unmarshal(p.Request.Params, &params) == nil && len(params) == 2 {
+				msg, _ := hex.DecodeString(strings.TrimPrefix(params[0], "0x"))
+				res, _ = json.Marshal(evm.SignPersonal(w.key, msg))
+			}
+		case "solana_signMessage":
+			var params struct{ Message, Pubkey string }
+			if json.Unmarshal(p.Request.Params, &params) == nil && params.Pubkey == solana.Address(w.solKey) {
+				msg, err := solana.DecodeBase58(params.Message, 1024)
+				if err == nil {
+					sig, _ := solana.Sign(w.solKey, msg, solana.FormatRaw)
+					res, _ = json.Marshal(map[string]string{"signature": sig})
+				}
+			}
+		}
+		if w.declined || res == nil {
 			_ = c.send(ctx, w.sessTopic, w.sessKey, rpc{ID: m.ID, Error: &rpcError{Code: 5000, Message: "User rejected."}}, tagTTL{1109, 300}, false)
 			continue
 		}
-		msg, _ := hex.DecodeString(strings.TrimPrefix(p.Request.Params[0], "0x"))
-		res, _ := json.Marshal(evm.SignPersonal(w.key, msg))
 		_ = c.send(ctx, w.sessTopic, w.sessKey, rpc{ID: m.ID, Result: res}, tagTTL{1109, 300}, false)
 	}
 }

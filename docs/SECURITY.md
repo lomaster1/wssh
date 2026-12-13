@@ -1,11 +1,13 @@
 # wssh security model
 
-This document covers stage 1b: Ethereum wallets, `--flow server` (default) and
-`--flow client`.
+This document covers stage 2: Ethereum and Solana wallets, `--flow server`
+(default) and `--flow client`.
 
 ## What a signature means
 
-The wallet signs (EIP-191 `personal_sign`) a short text message:
+The wallet signs a short text message, with EIP-191 `personal_sign` for
+Ethereum and ed25519 (`solana_signMessage`) for Solana (see "Solana
+signatures" below):
 
 ```
 wssh login v1
@@ -33,8 +35,8 @@ minutes of the local clock. The wallet signs the bytes as they are.
 1. the challenge is for this host key, one of the `server_names` and `PAM_USER`;
 2. it is at most `challenge_ttl` seconds old (120 by default) by the server
    clock, and not from the future;
-3. the signature over exactly these bytes recovers to the account in the
-   response (low-s only, EIP-2);
+3. the signature over exactly these bytes is from the account in the
+   response (Ethereum: low-s only, EIP-2; Solana: see below);
 4. the account is in the user's allowlist (as in the client flow, item 4
    below);
 5. the challenge was not answered before (replay cache).
@@ -61,6 +63,36 @@ A signature is therefore bound to one server (host key and name), one login
 name and one short time window, and can be used once.
 
 Time zones play no role: all times are UTC Unix seconds on both sides.
+
+### Solana signatures
+
+A Solana account is an ed25519 public key in base58 (case matters); a
+signature is 64 bytes in base58. wssh sends the message to the wallet as plain
+text. Most wallets (Tangem among them) sign those bytes as they are; wallets
+backed by hardware wrap them in a Solana off-chain message first. The token
+does not say which, so `wallet-verify` accepts a signature over any envelope
+that is fully determined by the message and the account, and logs which one
+matched (`sig=`):
+
+| `sig=` | Signed bytes |
+|---|---|
+| `raw` | the message |
+| `offchain-v0` | `"\xffsolana offchain"`, version 0, format, u16 length, message (Anza SDK layout) |
+| `offchain-v0-ledger` | `"\xffsolana offchain"`, version 0, 32-byte application domain **of zeros**, format, signers `[account]`, u16 length, message (the original proposal, Ledger's app) |
+| `offchain-v1` | `"\xffsolana offchain"`, version 1, signers `[account]`, message (sRFC 38) |
+
+Every envelope still contains the exact message, so the binding to host,
+server, user, time and nonce is the same as for Ethereum. A Ledger-style v0
+message with any other application domain is refused: the token has no room to
+carry it.
+
+Public keys of small order (including the all-zero "system program" key) are
+refused everywhere: with such a key, `crypto/ed25519` accepts a forged
+signature (R = identity, S = 0) for any message.
+
+A signed login message is not a Solana transaction: it starts with
+`wssh login v1`, which does not parse as a transaction header, and wallets that
+check (Tangem) sign it as text.
 
 ## Threats
 

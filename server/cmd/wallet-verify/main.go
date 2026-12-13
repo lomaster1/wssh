@@ -33,8 +33,6 @@ const (
 	exitUsage  = 2
 )
 
-var errNotImplemented = errors.New("not implemented yet")
-
 type options struct {
 	config string
 	cmd    string
@@ -86,9 +84,9 @@ func run(e *env, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "verify":
 		cmdErr = e.cmdVerify(opts, stdin)
 	case "challenge":
-		cmdErr = cmdChallenge(opts, stdout)
+		cmdErr = e.cmdChallenge(opts, stdout)
 	case "verify-challenge":
-		cmdErr = cmdVerifyChallenge(opts, stdin)
+		cmdErr = e.cmdVerifyChallenge(opts, stdin)
 	case "check-config":
 		cmdErr = e.cmdCheckConfig(opts, stdout)
 	default:
@@ -101,12 +99,6 @@ func run(e *env, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	return exitOK
 }
-
-// Stage 1b.
-func cmdChallenge(options, io.Writer) error { return errNotImplemented }
-
-// Stage 1b.
-func cmdVerifyChallenge(options, io.Reader) error { return errNotImplemented }
 
 func main() {
 	code := exitDenied

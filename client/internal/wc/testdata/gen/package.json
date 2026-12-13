@@ -1,0 +1,11 @@
+{
+  "name": "wssh-wc-vectors",
+  "private": true,
+  "description": "Generates ../vectors.json with the official WalletConnect JS packages (dev-time only, not shipped)",
+  "type": "module",
+  "license": "MIT",
+  "dependencies": {
+    "@walletconnect/relay-auth": "1.1.0",
+    "@walletconnect/utils": "2.21.0"
+  }
+}

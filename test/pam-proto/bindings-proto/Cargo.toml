@@ -1,0 +1,12 @@
+[package]
+name = "pam_proto_bindings"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pam-bindings = "=0.4.0"

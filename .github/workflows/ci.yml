@@ -1,0 +1,103 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: "**/go.sum"
+      - name: gofmt
+        run: |
+          out=$(gofmt -l shared server client)
+          if [ -n "$out" ]; then echo "gofmt needed:"; echo "$out"; exit 1; fi
+      - name: go vet
+        run: go vet ./shared/... ./server/... ./client/...
+      - name: go test
+        run: go test -race ./shared/... ./server/... ./client/...
+      - name: staticcheck
+        run: go run honnef.co/go/tools/cmd/staticcheck@2026.2.2 ./shared/... ./server/... ./client/...
+      - name: server and shared dependency allowlist (SPEC 11)
+        run: .github/scripts/check-deps.sh
+      - name: builds without go.work (release mode, replace ../shared)
+        run: |
+          (cd server && GOWORK=off go build ./...)
+          (cd client && GOWORK=off go build ./...)
+      - name: short fuzz runs
+        run: |
+          for f in FuzzParseMessage FuzzParseToken FuzzParseResponse FuzzExtractChallenge; do
+            go test ./shared/proto -run '^$' -fuzz "^$f\$" -fuzztime 15s
+          done
+          go test ./shared/account -run '^$' -fuzz '^FuzzParse$' -fuzztime 15s
+
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: shellcheck server/deploy/*.sh .github/scripts/*.sh test/pam-proto/*.sh test/integration/*.sh
+      - name: install.sh is cut-safe (last line calls main)
+        run: test "$(tail -n 1 server/deploy/install.sh)" = 'main "$@"'
+
+  rust:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server/pam
+    steps:
+      - uses: actions/checkout@v4
+      - name: libpam headers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpam0g-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - name: cargo audit
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
+  integration:
+    # SPEC 10, stage 1a: Debian 12 sshd set up by install.sh, wssh with devsigner.
+    runs-on: ubuntu-latest
+    needs: [go, shell]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: "**/go.sum"
+      - run: make integration
+
+  dist:
+    runs-on: ubuntu-latest
+    needs: [go, shell]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: "**/go.sum"
+      - run: make dist
+      - name: rendered install.sh has no placeholders and passes shellcheck
+        run: |
+          ! grep -E '@(WSSH_|SHA256_)[A-Za-z0-9_]*@' dist/install.sh
+          shellcheck dist/install.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/

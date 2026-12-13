@@ -3,23 +3,30 @@
 version = 4
 
 [[package]]
-name = "bitflags"
-version = "1.3.2"
+name = "libc"
+version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a"
+checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "pam-bindings"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a3ce3dcb02544725c63eb27f7e3f256983d25f464aa3720241ce9fd530874eef"
+dependencies = [
+ "libc",
+ "zeroize",
+]
 
 [[package]]
 name = "pam_wssh"
 version = "0.0.0"
 dependencies = [
- "pamsm",
+ "pam-bindings",
 ]
 
 [[package]]
-name = "pamsm"
-version = "0.5.5"
+name = "zeroize"
+version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aad7ddca63c73e80eb4ace88e130c9b513da6ec1284becd9fc1fc385a9a72a64"
-dependencies = [
- "bitflags",
-]
+checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"

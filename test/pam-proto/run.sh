@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# Stage 0 PAM prototype check: builds both modules against glibc 2.35 and
+# Stage 0 PAM prototype check: builds the module against glibc 2.35 and
 # logs in through real sshd on Ubuntu 22.04 and Debian 12.
 set -euo pipefail
 cd "$(dirname "$0")"
-mkdir -p out
+rm -rf out && mkdir -p out
 docker build -q -t wssh-pam-proto-build -f Dockerfile.build . >/dev/null
 docker run --rm -v "$PWD":/src -v wssh-pam-proto-cargo:/root/.cargo/registry wssh-pam-proto-build sh -ec '
-  for c in pamsm-proto bindings-proto; do (cd $c && cargo build --release -q); done
-  cp pamsm-proto/target/release/libpam_proto_pamsm.so out/pam_proto_pamsm.so
+  (cd bindings-proto && cargo build --release -q)
   cp bindings-proto/target/release/libpam_proto_bindings.so out/pam_proto_bindings.so
   for f in out/*.so; do
     echo "$f: needs $(objdump -T "$f" | grep -o "GLIBC_[0-9.]*" | sort -uV | tail -1), size $(stat -c %s "$f")"
@@ -41,10 +40,8 @@ check() { # name expected(ok|fail) base module-line answer
 
 for base in ubuntu:22.04 debian:12; do
   docker build -q --build-arg BASE="$base" -t "wssh-pam-proto-sshd:${base//[:.]/-}" -f Dockerfile.sshd . >/dev/null
-  for lib in pamsm bindings; do
-    check "$base $lib: right answer"   ok   "$base" "pam_proto_$lib.so answer=pong" pong
-    check "$base $lib: wrong answer"   fail "$base" "pam_proto_$lib.so answer=pong" nope
-    check "$base $lib: unknown argument" fail "$base" "pam_proto_$lib.so answer=pong debug" pong
-  done
+  check "$base: right answer"     ok   "$base" "pam_proto_bindings.so answer=pong" pong
+  check "$base: wrong answer"     fail "$base" "pam_proto_bindings.so answer=pong" nope
+  check "$base: unknown argument" fail "$base" "pam_proto_bindings.so answer=pong debug" pong
 done
 exit $fail

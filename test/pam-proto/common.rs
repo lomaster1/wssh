@@ -1,4 +1,4 @@
-// Shared by both prototypes (included with include!). No unsafe.
+// Included by the prototype with include!. No unsafe.
 
 /// The longest prompt the real module will send (SPEC 3.3): marker, 480
 /// base64url characters (a 360-byte message) and the suffix = 510 bytes.

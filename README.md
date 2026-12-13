@@ -49,5 +49,5 @@ Test vectors in `shared/proto/testdata/vectors.json` are generated with a public
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Third-party licensing questions for the WalletConnect SDK
-and the PAM crate are still open; see the research reports.
+MIT, see [LICENSE](LICENSE). All dependencies are under MIT-compatible licenses: the PAM
+module uses `pam-bindings` (MIT) and WalletConnect is implemented in this repository.

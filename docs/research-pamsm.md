@@ -1,6 +1,10 @@
 # Stage 0 research: PAM module in Rust (SPEC 5)
 
+> **Decision (2026-12-13): `pam-bindings` 0.4.0 (MIT).** `server/pam` uses it; the `pamsm`
+> prototype was removed after the comparison below. The project stays MIT.
+
 Date: 2026-12-13. Prototype and harness: `test/pam-proto/` (`make pam-proto`, needs Docker).
+The results table below covers both libraries; only the `pam-bindings` prototype is kept in the repository.
 
 ## Summary
 
@@ -85,8 +89,7 @@ Options:
   answers. SPEC 5.1 would change from `pamsm` to `pam-bindings`. The rest of SPEC 5 is
   unaffected.
 
-My recommendation is **B**. The stage 0 skeleton in `server/pam` uses `pamsm` as written
-in the SPEC. Switching means changing one dependency and the trait names, about 30 lines.
+Option **B** was chosen; SPEC 5.1 and 5.3 now name `pam-bindings`.
 
 ## Reproduce
 

@@ -1,5 +1,8 @@
 # Stage 0 research: WalletConnect (SPEC 6.6)
 
+> **Decision (2026-12-13): option B — our own minimal dApp side of WalletConnect v2,
+> MIT.** The SDK is not used. SPEC 6.6 is updated accordingly.
+
 Date: 2026-12-13. Candidate library: `github.com/WalletConnect/walletconnect-go` v1.0.0
 (the only tag; last push 2026-12-08). Requires Go 1.26+.
 
@@ -12,8 +15,8 @@ Date: 2026-12-13. Candidate library: `github.com/WalletConnect/walletconnect-go`
 | Non-EVM namespaces (`solana`, `near`)? | Yes, generically. Namespaces are validated only as CAIP-2/CAIP-10 strings (`internal/namespaces`); nothing is EVM-specific on the dApp side. `solana_signMessage` and `near_signMessage` are plain session requests. |
 | **Is the license acceptable?** | **Needs your decision.** It is not an open-source license; see below. |
 
-Because of the license, I stopped here as SPEC 6.6 requires. `client/internal/wc` is
-only a stub, and the client module does not depend on the SDK yet.
+Because of the license, I stopped here as SPEC 6.6 requires. The decision is option B;
+`client/internal/wc` is a stub until stage 1a.
 
 ## The license: "WalletConnect Community License Agreement" (Reown, Inc., 2025-08-20)
 

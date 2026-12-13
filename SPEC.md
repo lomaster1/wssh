@@ -255,7 +255,7 @@ allowlist = .ssh/authorized_addresses
 
 - Go не подходит: `-buildmode=c-shared` тянет рантайм Go в процесс sshd (потоки, сигналы, fork) и требует прослойку на C.
 - C запрещён по условиям проекта.
-- Rust через крейт `pamsm` (с фичей `libpam`) даёт модуль без единой строки на C. Линковка с системной `libpam.so` допустима — это не наш код.
+- Rust через крейт `pam-bindings` (MIT) даёт модуль без единой строки на C. Линковка с системной `libpam.so` допустима — это не наш код. (Решение этапа 0: `pamsm` отклонён из-за лицензии GPL-3.0, см. `docs/research-pamsm.md`.)
 
 ### 5.2. Поведение
 
@@ -278,10 +278,10 @@ auth [success=done default=die] pam_wssh.so verifier=/usr/local/sbin/wallet-veri
 
 ### 5.3. Требования
 
-- Никаких паник через границу FFI: всё обернуть в `catch_unwind`, паника превращается в `PAM_AUTH_ERR`.
+- Никаких паник через границу FFI: всё обернуть в `catch_unwind`, паника превращается в `PAM_AUTH_ERR` (`pam-bindings` делает это в сгенерированных точках входа; паника внутри хука даёт отказ).
 - Никакой сети и никаких файлов, кроме запуска верификатора.
 - Неизвестные аргументы модуля — ошибка конфигурации и `PAM_AUTH_ERR`.
-- `unsafe` — только внутри `pamsm`, в нашем коде его быть не должно.
+- `unsafe` — только внутри `pam-bindings`, в нашем коде его быть не должно (`#![deny(unsafe_code)]`).
 - Сборка: `cdylib` для `x86_64-unknown-linux-gnu` и `aarch64-unknown-linux-gnu`. Модуль должен загружаться на glibc 2.35+ (Ubuntu 22.04): собирать через `cargo-zigbuild` с целью `…-linux-gnu.2.35` или в контейнере `ubuntu:22.04`. musl не подходит: sshd использует glibc.
 - `cargo clippy -- -D warnings`, `cargo fmt --check`, `cargo audit` в CI.
 - Тесты: проверка логики с подменённым верификатором (скрипт-заглушка), плюс интеграционный тест с настоящим sshd (раздел 10).
@@ -359,7 +359,7 @@ release_base_url = "https://…"    # необязательно; переопр
 
 ### 6.6. WalletConnect
 
-- Основная библиотека: `github.com/WalletConnect/walletconnect-go` (dApp-сторона: `New` → `Connect` → `conn.Wait` → `Request`). Нужен Go 1.26+.
+- **Решение этапа 0:** собственная минимальная реализация dApp-стороны WalletConnect v2 в `client/internal/wc`, под MIT. `github.com/WalletConnect/walletconnect-go` не используется: его лицензия проприетарная (см. `docs/research-walletconnect.md`). Состав реализации — первый вариант из списка в конце этого раздела. Референс — MIT-пакеты `github.com/tranvictor/jarvis/walletconnect` (адаптация с указанием авторства); для проверки совместимости — тестовые векторы и interop-тесты против официального JS SDK.
 - Пространства имён: `OptionalNamespaces: {"eip155": {Chains: ["eip155:1"], Methods: ["personal_sign"], Events: []}}`.
 - Запрос: `Method: "personal_sign"`, `Params: ["0x<hex(message)>", "<address>"]`, `ChainID: "eip155:1"`.
 - QR-код в терминале: `github.com/mdp/qrterminal/v3`. Дополнительно печатать сам `wc:` URI.
@@ -583,6 +583,7 @@ sudo bash install.sh --binary-dir ./dist --auth 2fa …
 - Пакет `shared/proto` с тестовыми векторами для сообщения, токена и ответа. Векторы генерируются тестовым приватным ключом, который лежит **только** в тестах.
 - Разведка по WalletConnect (раздел 6.6): лицензия, сохранение сессии, поддержка не-EVM пространств имён (`solana`, `near` — для будущих этапов). Итог — `docs/research-walletconnect.md`.
 - Разведка по `pamsm`: актуальная версия, сборка `cdylib` под glibc 2.35, работа conversation с sshd (минимальный прототип модуля, который задаёт вопрос и пишет ответ в syslog, проверенный в контейнере с sshd).
+- **Итог этапа 0 (согласовано):** PAM-модуль на `pam-bindings` (MIT); WalletConnect — собственная реализация (MIT); весь проект под MIT.
 
 **Готово, когда:** CI зелёный, оба отчёта готовы, решения по WalletConnect и `pamsm` согласованы.
 
@@ -667,7 +668,7 @@ server/                     # всё, что ставится на сервер
     replay/                 # кэш от повторов
     pamio/                  # чтение stdin от pam_exec / pam_wssh, окружение PAM_*
     syslog/                 # запись в authpriv, время в UTC
-  pam/                      # Rust-крейт pam_wssh (cdylib, pamsm)
+  pam/                      # Rust-крейт pam_wssh (cdylib, pam-bindings)
     Cargo.toml
     src/lib.rs
   deploy/
@@ -745,7 +746,8 @@ SPEC.md
 - `sshd_config(5)` (`AuthenticationMethods`, `KbdInteractiveAuthentication`, `Match`): https://man.openbsd.org/sshd_config
 - `ssh(1)` (`SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE`): https://man.openbsd.org/ssh.1
 - OpenSSH `auth-pam.c` (как sshd передаёт вопросы PAM в keyboard-interactive): https://github.com/openssh/openssh-portable/blob/master/auth-pam.c
-- `pamsm` (PAM-модули на Rust): https://docs.rs/pamsm
+- `pam-bindings` (PAM-модули на Rust, MIT): https://docs.rs/pam-bindings
+- `pamsm` (отклонён на этапе 0, GPL-3.0): https://docs.rs/pamsm
 - Пример PAM-модуля с challenge-response и подписью (Rust): https://github.com/FrederikLauber/pam-ttysshca
 - Пример PAM-модуля с проверкой подписи через ssh-agent (Rust): https://github.com/nresare/pam-ssh-agent
 - Пример PAM + OIDC с защитой от повторов и break-glass (Rust): https://github.com/prodnull/prmana

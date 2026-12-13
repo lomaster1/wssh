@@ -1,4 +1,4 @@
-# Cross-builds the prototype modules for aarch64 against Ubuntu 22.04's glibc 2.35 and libpam.
+# Cross-builds the prototype module for aarch64 against Ubuntu 22.04's glibc 2.35 and libpam.
 FROM ubuntu:22.04
 RUN dpkg --add-architecture arm64 \
  && sed -i 's/^deb /deb [arch=amd64] /' /etc/apt/sources.list \

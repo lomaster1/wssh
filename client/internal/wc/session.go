@@ -64,7 +64,7 @@ type Session struct {
 	SymKey   string   `json:"symKey"`   // hex
 	RelayKey string   `json:"relayKey"` // hex ed25519 seed of our relay identity
 	Expiry   int64    `json:"expiry"`   // unix seconds
-	Accounts []string `json:"accounts"` // CAIP-10, eip155:<chain>:<address>
+	Accounts []string `json:"accounts"` // CAIP-10: eip155:<chain>:<address>, solana:<chain>:<pubkey>
 	Peer     Metadata `json:"peer"`
 }
 
@@ -240,13 +240,11 @@ func (c *Client) pair(ctx context.Context, seed []byte, show func(string)) (*Ses
 	expiry := c.opts.Now().Add(ProposalTTL).Unix()
 	params, _ := json.Marshal(proposeParams{
 		RequiredNamespaces: map[string]namespace{},
-		OptionalNamespaces: map[string]namespace{
-			account.NamespaceEIP155: {Chains: []string{"eip155:1"}, Methods: []string{"personal_sign"}, Events: []string{}},
-		},
-		Relays:          []relayProtocol{{"irn"}},
-		Proposer:        peer{PublicKey: hex.EncodeToString(self.PublicKey().Bytes()), Metadata: c.opts.Metadata},
-		PairingTopic:    pairTopic,
-		ExpiryTimestamp: expiry,
+		OptionalNamespaces: proposedNamespaces,
+		Relays:             []relayProtocol{{"irn"}},
+		Proposer:           peer{PublicKey: hex.EncodeToString(self.PublicKey().Bytes()), Metadata: c.opts.Metadata},
+		PairingTopic:       pairTopic,
+		ExpiryTimestamp:    expiry,
 	})
 	proposeID := payloadID()
 	if err := c.send(ctx, pairTopic, pairKey, rpc{ID: proposeID, Method: "wc_sessionPropose", Params: params}, tagSessionPropose, false); err != nil {
@@ -307,9 +305,9 @@ func settledSession(raw json.RawMessage, topic string, key, seed []byte) (*Sessi
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, fmt.Errorf("malformed session settlement from the wallet: %w", err)
 	}
-	accts := p.Namespaces[account.NamespaceEIP155].Accounts
+	accts := sessionAccounts(p.Namespaces)
 	if len(accts) == 0 {
-		return nil, errors.New("the wallet approved the connection without any Ethereum account")
+		return nil, errors.New("the wallet approved the connection without any Ethereum or Solana account")
 	}
 	return &Session{
 		Topic:    topic,
@@ -371,7 +369,7 @@ func (c *Client) handlePeer(ctx context.Context, m rpc) error {
 			Namespaces map[string]namespace `json:"namespaces"`
 		}
 		if json.Unmarshal(m.Params, &p) == nil {
-			if a := p.Namespaces[account.NamespaceEIP155].Accounts; len(a) > 0 {
+			if a := sessionAccounts(p.Namespaces); len(a) > 0 {
 				s := *c.sess
 				s.Accounts = a
 				c.update(&s)
@@ -448,6 +446,43 @@ func (c *Client) Request(ctx context.Context, chainID, method string, params any
 	}
 }
 
+// SolanaChainMainnet is the CAIP-2 id of Solana mainnet (first 32 characters
+// of the genesis hash, namespaces.chainagnostic.org/solana/caip2). Messages
+// are signed off-chain, so the chain only routes the request.
+const SolanaChainMainnet = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
+
+// proposedNamespaces is what wssh asks the wallet for: optional, so a wallet
+// approves whichever of the two it supports.
+var proposedNamespaces = map[string]namespace{
+	account.NamespaceEIP155: {Chains: []string{"eip155:1"}, Methods: []string{"personal_sign"}, Events: []string{}},
+	account.NamespaceSolana: {Chains: []string{SolanaChainMainnet}, Methods: []string{"solana_signMessage"}, Events: []string{}},
+}
+
+// sessionAccounts collects the CAIP-10 accounts of the supported namespaces.
+func sessionAccounts(ns map[string]namespace) []string {
+	var out []string
+	for _, n := range []string{account.NamespaceEIP155, account.NamespaceSolana} {
+		out = append(out, ns[n].Accounts...)
+	}
+	return out
+}
+
+// SolanaSignMessage asks the wallet to sign msg as plain text with the
+// base58 public key and returns the signature string (base58).
+func (c *Client) SolanaSignMessage(ctx context.Context, chainID, pubkey string, msg []byte) (string, error) {
+	res, err := c.Request(ctx, chainID, "solana_signMessage", map[string]string{"message": base58(msg), "pubkey": pubkey})
+	if err != nil {
+		return "", err
+	}
+	var r struct {
+		Signature string `json:"signature"`
+	}
+	if err := json.Unmarshal(res, &r); err != nil || r.Signature == "" {
+		return "", fmt.Errorf("the wallet returned %s instead of a signature", res)
+	}
+	return r.Signature, nil
+}
+
 // PersonalSign asks the wallet to sign msg with address on chainID and
 // returns the signature string.
 func (c *Client) PersonalSign(ctx context.Context, chainID, address string, msg []byte) (string, error) {
@@ -471,7 +506,7 @@ func (c *Client) Disconnect(ctx context.Context) error {
 // Account is one address of the session with the chain to sign on.
 type Account struct {
 	ID      account.ID
-	ChainID string // eip155:<n>
+	ChainID string // eip155:<n> or solana:<genesis hash prefix>
 	Address string // as the wallet reported it
 }
 

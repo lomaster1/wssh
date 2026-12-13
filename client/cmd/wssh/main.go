@@ -10,7 +10,7 @@
 //
 // wssh flags (before any ssh argument):
 //
-//	--account eip155:0x…           account to sign with
+//	--account NS:ACCOUNT            account to sign with (eip155:0x… or solana:<base58>)
 //	--hostkey-fingerprint SHA256:… override the known_hosts fingerprint
 //	--timeout 120s                 how long to wait for the signature
 package main

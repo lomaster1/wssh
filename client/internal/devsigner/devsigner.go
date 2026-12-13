@@ -3,11 +3,14 @@
 package devsigner
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +19,7 @@ import (
 
 	"github.com/lomaster1/wssh/shared/account"
 	"github.com/lomaster1/wssh/shared/chains/evm"
+	"github.com/lomaster1/wssh/shared/chains/solana"
 	"github.com/lomaster1/wssh/shared/proto"
 )
 
@@ -25,31 +29,74 @@ const Enabled = true
 // defaultKey is Hardhat account #0, public knowledge, test use only.
 const defaultKey = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
 
-// Signer signs with a local test key.
-type Signer struct{ key *secp256k1.PrivateKey }
+// defaultSolanaSeed is the ed25519 seed of the default Solana test key
+// (32 bytes of 0x01), public knowledge, test use only.
+var defaultSolanaSeed = bytes.Repeat([]byte{1}, 32)
 
-// New returns a signer for WSSH_DEVSIGNER_KEY or the default test key.
+// Signer signs with a local test key: an EVM key, or with
+// WSSH_DEVSIGNER_CHAIN=solana an ed25519 key that signs in the envelope
+// WSSH_DEVSIGNER_SOLANA_FORMAT (raw, offchain-v0, offchain-v0-ledger,
+// offchain-v1; default raw) like a wallet that wraps messages.
+type Signer struct {
+	key    *secp256k1.PrivateKey
+	sol    ed25519.PrivateKey
+	format solana.Format
+}
+
+// New returns a signer for WSSH_DEVSIGNER_KEY (32 bytes of hex: a secp256k1
+// key, or an ed25519 seed for Solana) or the default test key.
 func New() (*Signer, error) {
 	h := os.Getenv("WSSH_DEVSIGNER_KEY")
-	if h == "" {
-		h = defaultKey
+	var b []byte
+	if h != "" {
+		var err error
+		b, err = hex.DecodeString(strings.TrimPrefix(h, "0x"))
+		if err != nil || len(b) != 32 {
+			return nil, fmt.Errorf("devsigner: WSSH_DEVSIGNER_KEY must be 32 bytes of hex")
+		}
 	}
-	b, err := hex.DecodeString(strings.TrimPrefix(h, "0x"))
-	if err != nil || len(b) != 32 {
-		return nil, fmt.Errorf("devsigner: WSSH_DEVSIGNER_KEY must be 32 bytes of hex")
+	switch chain := os.Getenv("WSSH_DEVSIGNER_CHAIN"); chain {
+	case "", account.NamespaceEIP155:
+		if b == nil {
+			b, _ = hex.DecodeString(defaultKey)
+		}
+		return &Signer{key: secp256k1.PrivKeyFromBytes(b)}, nil
+	case account.NamespaceSolana:
+		if b == nil {
+			b = defaultSolanaSeed
+		}
+		f := solana.Format(os.Getenv("WSSH_DEVSIGNER_SOLANA_FORMAT"))
+		if f == "" {
+			f = solana.FormatRaw
+		}
+		if !slices.Contains(solana.Formats, f) {
+			return nil, fmt.Errorf("devsigner: unknown WSSH_DEVSIGNER_SOLANA_FORMAT %q", f)
+		}
+		return &Signer{sol: ed25519.NewKeyFromSeed(b), format: f}, nil
+	default:
+		return nil, fmt.Errorf("devsigner: unknown WSSH_DEVSIGNER_CHAIN %q", chain)
 	}
-	return &Signer{key: secp256k1.PrivKeyFromBytes(b)}, nil
+}
+
+func (s *Signer) id() account.ID {
+	if s.sol != nil {
+		return account.ID{Namespace: account.NamespaceSolana, Account: solana.Address(s.sol)}
+	}
+	return account.ID{Namespace: account.NamespaceEIP155, Account: evm.Address(s.key)}
 }
 
 // Accounts returns the single test account.
 func (s *Signer) Accounts(context.Context) ([]account.ID, error) {
-	return []account.ID{{Namespace: account.NamespaceEIP155, Account: evm.Address(s.key)}}, nil
+	return []account.ID{s.id()}, nil
 }
 
-// Sign signs msg with personal_sign semantics.
+// Sign signs msg as the wallet would.
 func (s *Signer) Sign(_ context.Context, id account.ID, msg []byte) (string, error) {
-	if id.Account != evm.Address(s.key) {
+	if id != s.id() {
 		return "", fmt.Errorf("devsigner: unknown account %s", id)
+	}
+	if s.sol != nil {
+		return solana.Sign(s.sol, msg, s.format)
 	}
 	return evm.SignPersonal(s.key, msg), nil
 }
@@ -113,7 +160,12 @@ func SignStdin(stdin io.Reader, stdout io.Writer) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	addr := evm.Address(s.key)
-	fmt.Fprintln(stdout, proto.Response{Namespace: account.NamespaceEIP155, Account: addr, Signature: evm.SignPersonal(s.key, msg)}.String())
+	id := s.id()
+	sig, err := s.Sign(context.Background(), id, msg)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Fprintln(stdout, proto.Response{Namespace: id.Namespace, Account: id.Account, Signature: sig}.String())
 	return 0
 }

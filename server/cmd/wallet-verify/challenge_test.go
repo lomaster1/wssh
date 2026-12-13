@@ -161,7 +161,7 @@ func TestVerifyChallengeDenies(t *testing.T) {
 		{name: "unsupported namespace", reason: "unsupported namespace",
 			in: func(f *fixture) string {
 				msg, _, _ := f.challenge()
-				return input(msg, "v1:near:alice.near:sig")
+				return input(msg, "v1:cosmos:cosmos1abc:sig")
 			}},
 		{name: "malformed response", reason: "malformed response",
 			in: func(f *fixture) string {

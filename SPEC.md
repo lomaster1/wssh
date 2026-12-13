@@ -658,6 +658,7 @@ client/                     # всё, что работает на машине 
     askpass/                # режим askpass и сокет к родительскому процессу
     challenge/              # проверка challenge потока server на клиенте (раздел 6.5)
     installcmd/             # генерация команды установки (раздел 6.8)
+    bridge/                 # мост через браузер (этап 3): страница на 127.0.0.1, NEAR Connect, Wallet Standard
     config/                 # ~/.config/wssh/config.toml
     devsigner/              # тестовый подписант, только под build-тегом devsigner
 

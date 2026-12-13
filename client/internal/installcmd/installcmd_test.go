@@ -12,7 +12,7 @@ var tangem = account.ID{Namespace: "eip155", Account: "0x9B2055D370F73EC7D8A03E9
 func base() Options {
 	return Options{
 		BaseURL: "https://github.com/lomaster1/wssh/releases/download", Version: "v1.2.0",
-		User: "deploy", Addresses: []account.ID{tangem}, Auth: "2fa", Flow: "server",
+		User: "deploy", Addresses: Addresses(tangem), Auth: "2fa", Flow: "server",
 	}
 }
 
@@ -36,7 +36,7 @@ func TestNewServer(t *testing.T) {
 func TestAddOnly(t *testing.T) {
 	o := base()
 	o.AddOnly = true
-	o.Addresses = append(o.Addresses, account.ID{Namespace: "eip155", Account: "0x1234567890abcdef1234567890abcdef12345678"})
+	o.Addresses = append(o.Addresses, Address{ID: account.ID{Namespace: "eip155", Account: "0x1234567890abcdef1234567890abcdef12345678"}})
 	cmd, warns, err := Build(o)
 	if err != nil || len(warns) != 0 {
 		t.Fatal(err, warns)
@@ -94,7 +94,7 @@ func TestErrors(t *testing.T) {
 		"bad auth":       func(o *Options) { o.Auth = "none" },
 		"bad flow":       func(o *Options) { o.Flow = "both" },
 		"no addresses":   func(o *Options) { o.Addresses = nil },
-		"bad address":    func(o *Options) { o.Addresses = []account.ID{{Namespace: "eip155", Account: "0x12"}} },
+		"bad address":    func(o *Options) { o.Addresses = Addresses(account.ID{Namespace: "eip155", Account: "0x12"}) },
 		"bad version":    func(o *Options) { o.Version = "v1 2" },
 		"bad base url":   func(o *Options) { o.BaseURL = "file:///etc" },
 	} {
@@ -126,6 +126,40 @@ func TestQuote(t *testing.T) {
 	} {
 		if got := Quote(in); got != want {
 			t.Errorf("Quote(%q) = %s, want %s", in, got, want)
+		}
+	}
+}
+
+// AKnL4NNf3DGWZJS6cPknBuEGnVsV4A4m5tgebLHaRSZ9 is the ed25519 key of the
+// seed 32×0x01.
+const nearKey = "AKnL4NNf3DGWZJS6cPknBuEGnVsV4A4m5tgebLHaRSZ9"
+
+func TestNEARAddress(t *testing.T) {
+	o := base()
+	o.Breakglass = "admin"
+	o.Addresses = []Address{{ID: account.ID{Namespace: "near", Account: "alice.near"}, Key: "ed25519:" + nearKey}}
+	cmd, _, err := Build(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(cmd, "--user deploy --address 'near:alice.near ed25519:"+nearKey+"'\n") {
+		t.Fatalf("got:\n%s", cmd)
+	}
+	o.AddOnly = true
+	o.Addresses[0].Key = nearKey // without the prefix
+	if cmd, _, err = Build(o); err != nil || !strings.Contains(cmd, "--add-address deploy 'near:alice.near ed25519:"+nearKey+"'\n") {
+		t.Fatalf("add-only: %v\n%s", err, cmd)
+	}
+
+	for name, a := range map[string]Address{
+		"near without key":  {ID: account.ID{Namespace: "near", Account: "alice.near"}},
+		"near bad key":      {ID: account.ID{Namespace: "near", Account: "alice.near"}, Key: "ed25519:abc"},
+		"near bad account":  {ID: account.ID{Namespace: "near", Account: "Alice.near"}, Key: nearKey},
+		"eip155 with a key": {ID: tangem, Key: nearKey},
+	} {
+		o.Addresses = []Address{a}
+		if _, _, err := Build(o); err == nil {
+			t.Errorf("%s: accepted", name)
 		}
 	}
 }

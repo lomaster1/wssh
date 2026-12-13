@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/lomaster1/wssh/shared/chains/near"
 	"github.com/lomaster1/wssh/shared/chains/solana"
 )
 
@@ -19,6 +20,7 @@ import (
 const (
 	NamespaceEIP155 = "eip155" // EVM chains
 	NamespaceSolana = "solana"
+	NamespaceNEAR   = "near"
 )
 
 var (
@@ -52,19 +54,32 @@ func (id ID) String() string { return id.Namespace + ":" + id.Account }
 
 // Supported reports whether signatures of the namespace can be verified.
 func Supported(namespace string) bool {
-	return namespace == NamespaceEIP155 || namespace == NamespaceSolana
+	return namespace == NamespaceEIP155 || namespace == NamespaceSolana || namespace == NamespaceNEAR
 }
+
+// NeedsKey reports whether accounts of the namespace are bound to a public
+// key that travels with the signature (NEAR: an account has many keys).
+func NeedsKey(namespace string) bool { return namespace == NamespaceNEAR }
 
 // ValidNamespace reports whether s is a syntactically valid CAIP-2 namespace.
 func ValidNamespace(s string) bool { return namespaceRe.MatchString(s) }
 
 // Normalize validates an account for a namespace and returns its canonical
 // form. EVM addresses are lowercased; Solana accounts are base58 ed25519
-// public keys, case-sensitive, and must not be small-order points.
+// public keys, case-sensitive, and must not be small-order points; NEAR
+// accounts are account IDs (alice.near, or 64 hex digits).
 //
 // A syntactically valid but unknown namespace returns ErrUnsupportedNamespace,
 // so callers can skip such entries for forward compatibility.
 func Normalize(namespace, acct string) (ID, error) {
+	if namespace == NamespaceNEAR {
+		// NEAR account IDs may contain '_', which CAIP-10's generic
+		// account_address syntax does not allow.
+		if !near.ValidAccountID(acct) {
+			return ID{}, fmt.Errorf("%w: want a NEAR account ID such as alice.near (lowercase)", ErrInvalidAccount)
+		}
+		return ID{Namespace: namespace, Account: acct}, nil
+	}
 	if !namespaceRe.MatchString(namespace) || !addressRe.MatchString(acct) {
 		return ID{}, ErrSyntax
 	}

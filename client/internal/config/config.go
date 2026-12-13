@@ -1,7 +1,8 @@
 // Package config loads ~/.config/wssh/config.toml (SPEC 6.2).
 //
-// Only the small TOML subset the file needs is supported: comments and
-// top-level `key = "string"` pairs. That avoids a TOML dependency.
+// Only the small TOML subset the file needs is supported: comments,
+// top-level `key = "string"` pairs and, for bridge_port, `key = 1234`. That
+// avoids a TOML dependency.
 package config
 
 import (
@@ -18,7 +19,17 @@ type Config struct {
 	ProjectID      string // Reown / WalletConnect project ID
 	DefaultAccount string
 	ReleaseBaseURL string
+	Wallet         string // "", WalletConnect or Browser
+	// BridgePort is the fixed 127.0.0.1 port of the browser bridge; 0
+	// means a random free port each time.
+	BridgePort int
 }
+
+// Wallet kinds: how wssh reaches the wallet.
+const (
+	WalletConnect = "walletconnect" // WalletConnect session (QR code)
+	Browser       = "browser"       // browser page on 127.0.0.1 (NEAR, Solana extensions)
+)
 
 // Dir returns the configuration directory: $XDG_CONFIG_HOME/wssh or
 // ~/.config/wssh.
@@ -87,7 +98,16 @@ func Parse(data []byte) (*Config, error) {
 			return nil, fmt.Errorf("line %d: expected key = \"value\"", i+1)
 		}
 		key = strings.TrimSpace(key)
-		val, err := parseString(strings.TrimSpace(rest))
+		rest = strings.TrimSpace(rest)
+		if key == "bridge_port" && rest != "" && rest[0] >= '0' && rest[0] <= '9' {
+			// A bare TOML integer; quote it to share the code below.
+			num, tail, _ := strings.Cut(rest, "#")
+			rest = strconv.Quote(strings.TrimSpace(num))
+			if tail != "" {
+				rest += " #" + tail
+			}
+		}
+		val, err := parseString(rest)
 		if err != nil {
 			return nil, fmt.Errorf("line %d: %s: %w", i+1, key, err)
 		}
@@ -105,6 +125,17 @@ func Parse(data []byte) (*Config, error) {
 				return nil, fmt.Errorf("line %d: release_base_url must start with https:// or http://", i+1)
 			}
 			c.ReleaseBaseURL = strings.TrimRight(val, "/")
+		case "wallet":
+			if val != WalletConnect && val != Browser {
+				return nil, fmt.Errorf("line %d: wallet must be %q or %q", i+1, WalletConnect, Browser)
+			}
+			c.Wallet = val
+		case "bridge_port":
+			p, err := strconv.Atoi(val)
+			if err != nil || p < 1024 || p > 65535 {
+				return nil, fmt.Errorf("line %d: bridge_port must be a port number from 1024 to 65535", i+1)
+			}
+			c.BridgePort = p
 		default:
 			return nil, fmt.Errorf("line %d: unknown key %q", i+1, key)
 		}

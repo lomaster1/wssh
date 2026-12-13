@@ -25,8 +25,20 @@ func New() (*Signer, error) { return nil, errDisabled }
 // Accounts is unavailable in release builds.
 func (*Signer) Accounts(context.Context) ([]account.ID, error) { return nil, errDisabled }
 
+// Signature is a signature as a wallet returns it.
+type Signature struct {
+	ID  account.ID
+	Sig string
+	Key string
+}
+
 // Sign is unavailable in release builds.
-func (*Signer) Sign(context.Context, account.ID, []byte) (string, error) { return "", errDisabled }
+func (*Signer) Sign(context.Context, account.ID, []byte) (Signature, error) {
+	return Signature{}, errDisabled
+}
+
+// KeyOf is unavailable in release builds.
+func (*Signer) KeyOf(account.ID) string { return "" }
 
 // Close does nothing.
 func (*Signer) Close() error { return nil }

@@ -94,6 +94,68 @@ A signed login message is not a Solana transaction: it starts with
 `wssh login v1`, which does not parse as a transaction header, and wallets that
 check (Tangem) sign it as text.
 
+### NEAR signatures
+
+NEAR wallets sign NEP-413 messages: ed25519 over
+`sha256(borsh(2^31 + 413) || borsh({message, nonce[32], recipient, callbackUrl: None}))`.
+wssh signs the exact login message with `nonce` = the 32 bytes of the
+message's `nonce` field and `recipient` = `wssh:<server>`, so the binding to
+host, server, user, time and nonce is the same as for the other chains.
+NEP-413 prefixes the payload with the tag `2^31 + 413` so that a signed
+message cannot be taken for a transaction.
+
+A NEAR account is a name (`alice.near`) with any number of keys, and which keys
+it has is on-chain state. The server never asks the network: an allowlist line
+names the account **and** one key, `near:alice.near ed25519:<base58>`, and the
+token and response carry the key in their `extra` field. Login is allowed only
+when that exact pair is listed and the key's signature verifies (logged as
+`key=ed25519:…`, `sig=nep413`). Consequences:
+
+- removing the key from the account on-chain does **not** revoke it for wssh;
+  remove the allowlist line too;
+- a key added to the account later is not accepted until it is listed;
+- the server cannot tell whether the key is a full-access key; it only checks
+  that the listed key signed. Small-order keys are refused like for Solana.
+
+### The browser bridge
+
+NEAR wallets and Solana browser extensions are reached through a page that
+`wssh` serves itself (`--wallet browser`):
+
+- it listens on `127.0.0.1` at a random port (or `bridge_port` from the
+  config, so that wallets can remember the site), only for one signature, and the
+  page lives under a random 256-bit path printed in the terminal; wssh stores
+  nothing between runs (with a fixed port the browser keeps the site's local
+  storage, such as NEAR Connect's last chosen wallet). A fixed port is known in
+  advance, but the path is still secret, and if another program holds the
+  port, wssh stops with an error instead of sharing it;
+- it answers only requests with `Host: 127.0.0.1:<port>`, which a DNS
+  rebinding attack cannot produce, and accepts the result only as a JSON POST
+  with `Origin: http://127.0.0.1:<port>`, so another web page cannot post one
+  (cross-origin JSON needs a CORS preflight, which wssh never grants);
+- responses send `Referrer-Policy: no-referrer` (the path is the secret),
+  `Cache-Control: no-store`, and a CSP with `frame-ancestors 'none'`;
+- **the page's answer is not trusted**: wssh verifies the signature with the
+  server's own code (and for NEAR checks that the reported key made it) before
+  anything is sent to the server. A wrong or hostile page can at worst make the
+  login fail.
+
+What the page loads: wssh's own script and NEAR Connect
+(`@hot-labs/near-connect` 0.12.0, MIT), embedded in the binary and pinned by
+the npm tarball's SHA-512. NEAR Connect fetches its list of wallets from
+`raw.githubusercontent.com/hot-dao/near-selector` (falling back to jsDelivr)
+and runs each wallet's connector script in a sandboxed iframe. Those scripts
+come from the web at signing time. A compromised connector could ask your
+wallet for something else than wssh's message, a transaction for example; it
+cannot log in by itself, because the signature is checked against the exact
+login message, which in `--flow server` contains a fresh server nonce. Approve
+only a message request whose text matches the page and the terminal. This is
+the same trust every dApp that uses NEAR Connect places in it.
+
+The script content policy does not restrict scripts or connections, because
+NEAR Connect builds its iframes from the wallet manifest at run time. A
+stricter policy could not be tested against real wallets for this stage.
+
 ## Threats
 
 | Threat | `--flow client` | `--flow server` |
@@ -105,6 +167,7 @@ check (Tangem) sign it as text.
 | Cloned servers sharing a host key | partly: `server_names` must also match | partly |
 | Server compromise | no secrets on the server: only public addresses | the same |
 | Lost wallet, WalletConnect outage, flat phone | emergency user (below) | the same |
+| Another local user or web page talks to the browser bridge | the URL path is a 256-bit secret; Host and Origin are checked; the result is verified anyway | the same |
 | Clock drift | client and server clocks must agree within `max_skew` | only the server clock matters |
 
 **`--auth 2fa` closes phishing in both flows**: a signature is useless without

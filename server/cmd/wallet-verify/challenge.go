@@ -123,14 +123,17 @@ func (e *env) verifyServer(cfg *config.Config, user, encoded, response string, f
 		return account.ID{}, deny("malformed response")
 	}
 	id := account.ID{Namespace: r.Namespace, Account: r.Account}
+	if r.Extra != "" {
+		fields["key"] = "ed25519:" + r.Extra
+	}
 	// 5. Signature over the challenge bytes as they are.
-	sigfmt, err := chains.Verify(id, msg, r.Signature)
+	sigfmt, err := chains.Verify(id, msg, r.Signature, r.Extra)
 	if err != nil {
 		return id, deny("bad signature (signed another challenge, or wrong account)")
 	}
 	fields["sig"] = sigfmt
 	// 6. Allowlist.
-	if err := checkAllowlist(e, cfg, user, id); err != nil {
+	if err := checkAllowlist(e, cfg, user, id, r.Extra); err != nil {
 		return id, err
 	}
 	// 7. Replay, last.

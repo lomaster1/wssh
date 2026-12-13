@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/lomaster1/wssh/shared/account"
+	"github.com/lomaster1/wssh/shared/chains/near"
 	"github.com/lomaster1/wssh/shared/chains/solana"
 )
 
@@ -35,7 +36,7 @@ var (
 
 // checkCredential validates the namespace-specific fields shared by tokens
 // and responses. base is the error to wrap.
-func checkCredential(base error, ns, acct, sig string, hasExtra bool) error {
+func checkCredential(base error, ns, acct, sig, extra string, hasExtra bool) error {
 	if !account.ValidNamespace(ns) {
 		return fmt.Errorf("%w: bad namespace", base)
 	}
@@ -50,13 +51,21 @@ func checkCredential(base error, ns, acct, sig string, hasExtra bool) error {
 		if !evmSigRe.MatchString(sig) {
 			return fmt.Errorf("%w: signature must be 0x followed by 130 lowercase hex digits", base)
 		}
-	case account.NamespaceSolana:
+	case account.NamespaceSolana, account.NamespaceNEAR:
 		if _, err := solana.ParseSignature(sig); err != nil {
 			return fmt.Errorf("%w: signature must be 64 bytes in base58", base)
 		}
 	}
-	// extra is reserved for NEAR (SPEC 3.2).
-	if hasExtra {
+	// extra carries the public key for NEAR (SPEC 10, stage 3), in base58
+	// without the "ed25519:" prefix (':' separates the fields).
+	if account.NeedsKey(ns) {
+		if !hasExtra {
+			return fmt.Errorf("%w: missing public key for %s", base, ns)
+		}
+		if k, err := near.ParsePublicKey(extra); err != nil || solana.EncodeBase58(k) != extra {
+			return fmt.Errorf("%w: public key must be 32 bytes in base58, without a prefix", base)
+		}
+	} else if hasExtra {
 		return fmt.Errorf("%w: unexpected extra field for %s", base, ns)
 	}
 	return nil
@@ -83,7 +92,7 @@ type Token struct {
 	TS        int64
 	Nonce     string
 	Signature string
-	Extra     string // reserved for NEAR; must be empty for eip155 and solana
+	Extra     string // NEAR: base58 public key; must be empty for eip155 and solana
 }
 
 // String formats the token. It does not validate; use ParseToken on the
@@ -125,7 +134,7 @@ func ParseToken(s string) (Token, error) {
 		}
 		t.Extra = f[7]
 	}
-	if err := checkCredential(ErrToken, t.Namespace, t.Account, t.Signature, hasExtra); err != nil {
+	if err := checkCredential(ErrToken, t.Namespace, t.Account, t.Signature, t.Extra, hasExtra); err != nil {
 		return Token{}, err
 	}
 	if !ValidServerName(t.Server) {
@@ -187,7 +196,7 @@ func ParseResponse(s string) (Response, error) {
 		}
 		r.Extra = f[4]
 	}
-	if err := checkCredential(ErrResponse, r.Namespace, r.Account, r.Signature, hasExtra); err != nil {
+	if err := checkCredential(ErrResponse, r.Namespace, r.Account, r.Signature, r.Extra, hasExtra); err != nil {
 		return Response{}, err
 	}
 	return r, nil

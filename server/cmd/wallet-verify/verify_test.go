@@ -86,8 +86,9 @@ func newFixture(t *testing.T) *fixture {
 	must(t, os.MkdirAll(filepath.Join(home, ".ssh"), 0o700))
 	must(t, os.Chmod(home, 0o755))
 	must(t, os.WriteFile(filepath.Join(home, ".ssh", "authorized_addresses"),
-		[]byte("# test\nnear:alice.near\neip155:"+evm.Address(key(t, allowedKeyHex))+" test\n"+
-			"solana:"+solana.Address(solKey(1))+" phantom\n"), 0o600))
+		[]byte("# test\ncosmos:cosmos1abc\neip155:"+evm.Address(key(t, allowedKeyHex))+" test\n"+
+			"solana:"+solana.Address(solKey(1))+" phantom\n"+
+			"near:wssh-test.near ed25519:"+solana.Address(solKey(7))+" meteor\n"), 0o600))
 	savedLookup := allowlist.Lookup
 	allowlist.Lookup = func(string) (uint32, string, error) { return uid, home, nil }
 	t.Cleanup(func() { allowlist.Lookup = savedLookup })
@@ -153,7 +154,7 @@ func TestVerifyAllows(t *testing.T) {
 		t.Error("log contains the signature")
 	}
 	if !strings.Contains(logs, "unsupported namespace") {
-		t.Error("no warning for the near entry")
+		t.Error("no warning for the cosmos entry")
 	}
 }
 
@@ -208,7 +209,7 @@ func TestVerifyDenies(t *testing.T) {
 			input: func(*fixture) string { return strings.Repeat("v1:", 1000) }},
 		{name: "unsupported namespace", reason: "unsupported namespace",
 			input: func(f *fixture) string {
-				return strings.Replace(f.token(allowedKeyHex, nil), "v1:eip155:", "v1:near:", 1)
+				return strings.Replace(f.token(allowedKeyHex, nil), "v1:eip155:", "v1:cosmos:", 1)
 			}},
 		{name: "signature swapped to another account", reason: "bad signature",
 			input: func(f *fixture) string {

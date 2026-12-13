@@ -19,7 +19,10 @@ func TestParse(t *testing.T) {
 		{"eip155:0x9b2055d370f73ec7d8a03e965129118dc8f5bf8", "", ErrInvalidAccount},
 		{"eip155:0x9b2055d370f73ec7d8a03e965129118dc8f5bf833", "", ErrInvalidAccount},
 		{"eip155:0xzz2055d370f73ec7d8a03e965129118dc8f5bf83", "", ErrInvalidAccount},
-		{"near:alice.near", "", ErrUnsupportedNamespace},
+		{"cosmos:cosmos1abc", "", ErrUnsupportedNamespace},
+		{"near:alice.near", "near:alice.near", nil},
+		{"near:bob_smith.near", "near:bob_smith.near", nil},
+		{"near:Alice.near", "", ErrInvalidAccount},
 		{"solana:7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAaKv", "solana:7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAaKv", nil},
 		{"solana:" + strings.Repeat("z", 44), "", ErrInvalidAccount},                   // more than 32 bytes
 		{"solana:7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAa", "", ErrInvalidAccount},   // too short
@@ -65,6 +68,7 @@ func FuzzParse(f *testing.F) {
 	f.Add("solana:abc")
 	f.Add("solana:7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAaKv")
 	f.Add("near:alice.near")
+	f.Add("cosmos:cosmos1abc")
 	f.Fuzz(func(t *testing.T, s string) {
 		id, err := Parse(s)
 		if err != nil {

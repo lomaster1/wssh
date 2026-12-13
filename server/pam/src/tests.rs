@@ -3,6 +3,18 @@
 use super::*;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::{RwLock, RwLockReadGuard};
+
+/// Serializes writing stub scripts against running them. Tests run in
+/// parallel threads: a fork in one test while another still has its new
+/// script open for writing gives the child a copy of that descriptor, and
+/// exec of the script then fails with ETXTBSY ("Text file busy").
+static SPAWN: RwLock<()> = RwLock::new(());
+
+/// Held while a test runs verifiers.
+fn spawning() -> RwLockReadGuard<'static, ()> {
+    SPAWN.read().unwrap_or_else(|e| e.into_inner())
+}
 
 /// A fresh directory for one test's stub verifier.
 fn tempdir(name: &str) -> PathBuf {
@@ -15,6 +27,7 @@ fn tempdir(name: &str) -> PathBuf {
 /// Writes an executable /bin/sh script and returns its path.
 fn stub(dir: &Path, body: &str) -> String {
     let p = dir.join("verifier");
+    let _w = SPAWN.write().unwrap_or_else(|e| e.into_inner());
     std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     p.to_str().unwrap().to_string()
@@ -41,6 +54,7 @@ esac"#;
 fn run_auth(args: &[&str], answer: Option<&[u8]>) -> (PamResultCode, Vec<String>, Vec<String>) {
     let mut prompts = Vec::new();
     let mut logs = Vec::new();
+    let _r = spawning();
     let code = authenticate(
         args,
         "alice",
@@ -221,6 +235,7 @@ fn environment_is_cleared() {
     let out = d.join("env");
     let body = format!("env | sort > {}\nprintf x", out.display());
     let a = args_for(&stub(&d, &body));
+    let _r = spawning();
     run_verifier(
         &a,
         "challenge",

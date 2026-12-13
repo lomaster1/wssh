@@ -101,7 +101,7 @@ func (w *wcWallet) Accounts(context.Context) ([]account.ID, error) {
 	return ids, nil
 }
 
-func (w *wcWallet) Sign(ctx context.Context, id account.ID, msg []byte) (string, error) {
+func (w *wcWallet) Sign(ctx context.Context, id account.ID, msg []byte) (signed, error) {
 	var acct *wc.Account
 	for _, a := range w.sess.ParsedAccounts() {
 		if a.ID == id {
@@ -110,19 +110,23 @@ func (w *wcWallet) Sign(ctx context.Context, id account.ID, msg []byte) (string,
 		}
 	}
 	if acct == nil {
-		return "", fmt.Errorf("%s is not in the wallet session", id)
+		return signed{}, fmt.Errorf("%s is not in the wallet session", id)
 	}
 	if w.client == nil {
 		c, err := wc.Open(ctx, w.opts, w.sess)
 		if err != nil {
-			return "", err
+			return signed{}, err
 		}
 		w.client = c
 	}
+	var sig string
+	var err error
 	if id.Namespace == account.NamespaceSolana {
-		return w.client.SolanaSignMessage(ctx, acct.ChainID, acct.Address, msg)
+		sig, err = w.client.SolanaSignMessage(ctx, acct.ChainID, acct.Address, msg)
+	} else {
+		sig, err = w.client.PersonalSign(ctx, acct.ChainID, acct.Address, msg)
 	}
-	return w.client.PersonalSign(ctx, acct.ChainID, acct.Address, msg)
+	return signed{ID: id, Sig: sig}, err
 }
 
 func (w *wcWallet) Close() error {

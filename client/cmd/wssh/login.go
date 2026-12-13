@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/lomaster1/wssh/client/internal/askpass"
+	"github.com/lomaster1/wssh/client/internal/challenge"
 	"github.com/lomaster1/wssh/client/internal/config"
 	"github.com/lomaster1/wssh/client/internal/devsigner"
 	"github.com/lomaster1/wssh/client/internal/sshcfg"
@@ -64,21 +65,9 @@ func randomNonce() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
-// clientToken composes the client-flow message, has the wallet sign it,
-// checks the signature locally and returns the token (SPEC 2.3 step 5).
-func (a *app) clientToken(ctx context.Context, w wallet, id account.ID, t target) (string, error) {
-	nonce, err := randomNonce()
-	if err != nil {
-		return "", err
-	}
-	m := proto.Message{Flow: proto.FlowClient, Server: t.server, Host: t.host, User: t.user,
-		TS: time.Now().UTC().Unix(), Nonce: nonce}
-	devsigner.Tamper(&m)
-	msg, err := m.Marshal()
-	if err != nil {
-		return "", err
-	}
-	fmt.Fprintf(a.stderr, "wssh: logging in to %s as %s; signature request sent to the wallet (%s)…\n", t.server, t.user, id)
+// signChecked has the wallet sign msg, normalizes the signature and checks
+// it locally with the server's code before anything is sent.
+func (a *app) signChecked(ctx context.Context, w wallet, id account.ID, msg []byte) (string, error) {
 	raw, err := w.Sign(ctx, id, msg)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -93,12 +82,62 @@ func (a *app) clientToken(ctx context.Context, w wallet, id account.ID, t target
 	if err := evm.Verify(msg, sig, id.Account); err != nil {
 		return "", fmt.Errorf("the wallet's signature does not verify for %s; is the right account selected in the wallet?", id)
 	}
+	return sig, nil
+}
+
+// clientToken composes the client-flow message, has the wallet sign it and
+// returns the token (SPEC 2.3 step 5).
+func (a *app) clientToken(ctx context.Context, w wallet, id account.ID, t target) (string, error) {
+	nonce, err := randomNonce()
+	if err != nil {
+		return "", err
+	}
+	m := proto.Message{Flow: proto.FlowClient, Server: t.server, Host: t.host, User: t.user,
+		TS: time.Now().UTC().Unix(), Nonce: nonce}
+	devsigner.Tamper(&m)
+	msg, err := m.Marshal()
+	if err != nil {
+		return "", err
+	}
+	fmt.Fprintf(a.stderr, "wssh: logging in to %s as %s; signature request sent to the wallet (%s)…\n", t.server, t.user, id)
+	sig, err := a.signChecked(ctx, w, id, msg)
+	if err != nil {
+		return "", err
+	}
 	tok := proto.Token{Namespace: id.Namespace, Account: id.Account, Server: m.Server, TS: m.TS, Nonce: m.Nonce, Signature: sig}.String()
 	if _, err := proto.ParseToken(tok); err != nil {
 		return "", fmt.Errorf("internal error: built an invalid token: %w", err)
 	}
 	fmt.Fprintln(a.stderr, "wssh: signed, sending to the server")
 	return devsigner.OverrideToken(tok), nil
+}
+
+// serverResponse checks the server's challenge (SPEC 6.5), has the wallet
+// sign its bytes as they are and returns the response (SPEC 2.4 step 4).
+func (a *app) serverResponse(ctx context.Context, w wallet, id account.ID, t target, prompt string) (string, error) {
+	msg, err := proto.ExtractChallenge(prompt)
+	if err != nil {
+		return "", fmt.Errorf("the server sent a malformed challenge prompt: %w", err)
+	}
+	m, warnings, err := challenge.Check(msg, challenge.Expect{Host: t.host, User: t.user, Server: t.server, Now: time.Now().UTC().Unix()})
+	if err != nil {
+		return "", err
+	}
+	for _, w := range warnings {
+		fmt.Fprintf(a.stderr, "wssh: warning: %s\n", w)
+	}
+	fmt.Fprintf(a.stderr, "wssh: logging in to %s as %s; signature request sent to the wallet (%s)…\n", m.Server, m.User, id)
+	devsigner.Delay()
+	sig, err := a.signChecked(ctx, w, id, msg)
+	if err != nil {
+		return "", err
+	}
+	resp := proto.Response{Namespace: id.Namespace, Account: id.Account, Signature: sig}.String()
+	if _, err := proto.ParseResponse(resp); err != nil {
+		return "", fmt.Errorf("internal error: built an invalid response: %w", err)
+	}
+	fmt.Fprintln(a.stderr, "wssh: signed, sending to the server")
+	return devsigner.OverrideToken(resp), nil
 }
 
 // cmdLogin runs ssh with wssh as its askpass and returns ssh's exit code.
@@ -131,7 +170,7 @@ func (a *app) cmdLogin(g globalFlags, sshArgs []string) (int, error) {
 		case askpass.KindPassword:
 			return a.clientToken(ctx, w, id, t)
 		default:
-			return "", errors.New("the server uses the server flow (wssh-challenge), which this wssh version does not support yet; update wssh")
+			return a.serverResponse(ctx, w, id, t, prompt)
 		}
 	}, g.timeout)
 	if err != nil {
@@ -184,8 +223,8 @@ func (a *app) cmdLogin(g globalFlags, sshArgs []string) (int, error) {
 	}
 	if code == 255 && srv.Handled() {
 		fmt.Fprintln(a.stderr, "wssh: the login failed after the wallet signed. Check on the server that the address is in ~/.ssh/authorized_addresses,\n"+
-			"      that this name is in server_names of /etc/wssh/wssh.conf, and that both clocks are in sync (NTP);\n"+
-			"      the reason is logged there: journalctl -t wallet-verify")
+			"      that this name is in server_names of /etc/wssh/wssh.conf, and that the clocks are in sync (NTP);\n"+
+			"      the reason is logged there: journalctl -t wallet-verify -t pam_wssh")
 	}
 	return code, nil
 }

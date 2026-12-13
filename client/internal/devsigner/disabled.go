@@ -5,6 +5,7 @@ package devsigner
 import (
 	"context"
 	"errors"
+	"io"
 
 	"github.com/lomaster1/wssh/shared/account"
 	"github.com/lomaster1/wssh/shared/proto"
@@ -35,3 +36,9 @@ func Tamper(*proto.Message) {}
 
 // OverrideToken returns tok unchanged in release builds.
 func OverrideToken(tok string) string { return tok }
+
+// Delay does nothing in release builds.
+func Delay() {}
+
+// SignStdin is unavailable in release builds.
+func SignStdin(io.Reader, io.Writer) int { return 1 }

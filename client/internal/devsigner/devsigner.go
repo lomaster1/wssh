@@ -6,9 +6,11 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 
@@ -87,4 +89,31 @@ func OverrideToken(tok string) string {
 		_ = os.WriteFile(f, []byte(tok+"\n"), 0o600)
 	}
 	return tok
+}
+
+// Delay sleeps for WSSH_DEVSIGNER_DELAY (a Go duration) before signing, to
+// let a server-flow challenge expire.
+func Delay() {
+	if d, err := time.ParseDuration(os.Getenv("WSSH_DEVSIGNER_DELAY")); err == nil {
+		time.Sleep(d)
+	}
+}
+
+// SignStdin signs the message on stdin as the wallet would and prints a
+// server-flow response line. Used by `wssh devsigner-sign` in the
+// integration tests to answer hand-made challenges.
+func SignStdin(stdin io.Reader, stdout io.Writer) int {
+	s, err := New()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	msg, err := io.ReadAll(io.LimitReader(stdin, 4096))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	addr := evm.Address(s.key)
+	fmt.Fprintln(stdout, proto.Response{Namespace: account.NamespaceEIP155, Account: addr, Signature: evm.SignPersonal(s.key, msg)}.String())
+	return 0
 }

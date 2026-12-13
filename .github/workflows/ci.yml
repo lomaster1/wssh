@@ -16,10 +16,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26.x"
-          cache-dependency-path: |
-            shared/go.sum
-            server/go.sum
-            client/go.sum
+          cache-dependency-path: "**/go.sum"
       - name: gofmt
         run: |
           out=$(gofmt -l shared server client)
@@ -82,10 +79,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26.x"
-          cache-dependency-path: |
-            shared/go.sum
-            server/go.sum
-            client/go.sum
+          cache-dependency-path: "**/go.sum"
       - run: make dist
       - name: rendered install.sh has no placeholders and passes shellcheck
         run: |

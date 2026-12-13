@@ -156,7 +156,7 @@ func TestInvalidVectors(t *testing.T) {
 
 func TestUnsupportedNamespaceIsDistinct(t *testing.T) {
 	vf := loadVectors(t)
-	tok := strings.Replace(vf.Valid[1].Token, "v1:eip155:", "v1:near:", 1)
+	tok := strings.Replace(vf.Valid[1].Token, "v1:eip155:", "v1:cosmos:", 1)
 	if _, err := ParseToken(tok); !errors.Is(err, ErrUnsupportedNamespace) {
 		t.Fatalf("err = %v", err)
 	}
@@ -295,6 +295,30 @@ func TestSolanaCredentials(t *testing.T) {
 		"v1:solana:" + strings.Repeat("z", 44) + ":" + sig,                // more than 32 bytes
 		"v1:solana:11111111111111111111111111111111:" + sig,               // small-order key
 		"v1:solana:" + acct + ":" + sig + ":extra",                        // extra is for NEAR
+	} {
+		if _, err := ParseResponse(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestNEARCredentials(t *testing.T) {
+	const key = "7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAaKv"
+	sig := solana.EncodeBase58(bytes.Repeat([]byte{7}, 64))
+	tok := "v1:near:alice.near:prod-1:1797084300:" + strings.Repeat("ab", 32) + ":" + sig + ":" + key
+	got, err := ParseToken(tok)
+	if err != nil || got.Extra != key || got.Account != "alice.near" || got.String() != tok {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if _, err := ParseResponse("v1:near:bob_smith.near:" + sig + ":" + key); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		"v1:near:alice.near:" + sig,                                       // no key
+		"v1:near:alice.near:" + sig + ":ed25519",                          // not a key
+		"v1:near:Alice.near:" + sig + ":" + key,                           // not an account ID
+		"v1:near:alice.near:" + sig + ":11111111111111111111111111111111", // small-order key
+		"v1:solana:" + key + ":" + sig + ":" + key,                        // key only for NEAR
 	} {
 		if _, err := ParseResponse(bad); err == nil {
 			t.Errorf("accepted %q", bad)

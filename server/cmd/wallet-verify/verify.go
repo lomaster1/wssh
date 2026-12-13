@@ -52,6 +52,9 @@ func (e *env) verifyClient(cfg *config.Config, user, input string, fields syslog
 		return account.ID{}, deny("malformed token")
 	}
 	id := account.ID{Namespace: tok.Namespace, Account: tok.Account}
+	if tok.Extra != "" {
+		fields["key"] = "ed25519:" + tok.Extra
+	}
 	// 3. Server name.
 	if !cfg.HasServerName(tok.Server) {
 		return id, deny("server name %q is not in server_names", tok.Server)
@@ -67,13 +70,13 @@ func (e *env) verifyClient(cfg *config.Config, user, input string, fields syslog
 		return id, deny("cannot rebuild message")
 	}
 	// 6. Signature.
-	sigfmt, err := chains.Verify(id, msg, tok.Signature)
+	sigfmt, err := chains.Verify(id, msg, tok.Signature, tok.Extra)
 	if err != nil {
 		return id, deny("bad signature (wrong host key, server name, user, or account)")
 	}
 	fields["sig"] = sigfmt
 	// 7. Allowlist.
-	if err := checkAllowlist(e, cfg, user, id); err != nil {
+	if err := checkAllowlist(e, cfg, user, id, tok.Extra); err != nil {
 		return id, err
 	}
 	// 8. Replay, last: only allowed users can create cache entries.
@@ -83,7 +86,8 @@ func (e *env) verifyClient(cfg *config.Config, user, input string, fields syslog
 	return id, nil
 }
 
-func checkAllowlist(e *env, cfg *config.Config, user string, id account.ID) error {
+// checkAllowlist checks id (and for NEAR its key) against the user's list.
+func checkAllowlist(e *env, cfg *config.Config, user string, id account.ID, key string) error {
 	l, err := allowlist.Load(user, cfg.Allowlist)
 	if err != nil {
 		return deny("allowlist: %v", err)
@@ -91,7 +95,10 @@ func checkAllowlist(e *env, cfg *config.Config, user string, id account.ID) erro
 	for _, w := range l.Warnings {
 		e.log.Warning(syslog.Fields{"user": user, "allowlist": w})
 	}
-	if !l.Contains(id) {
+	if !l.Allows(id, key) {
+		if key != "" {
+			return deny("account %s with key ed25519:%s is not in the allowlist of %s", id, key, user)
+		}
 		return deny("account %s is not in the allowlist of %s", id, user)
 	}
 	return nil

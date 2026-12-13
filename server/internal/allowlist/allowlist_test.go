@@ -27,27 +27,37 @@ eip155:0x9B2055D370F73EC7D8A03E965129118DC8F5BF83   Tangem
 
 eip155:0x1234567890abcdef1234567890abcdef12345678	MetaMask laptop
 solana:7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAaKv  Phantom
-near:alice.near  future
+near:alice.near  no key
+near:bob.near ed25519:7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAaKv  laptop
+cosmos:cosmos1abc  future
 garbage line here
   # indented comment
 eip155:0xshort
 `))
-	if l.Len() != 3 {
+	if l.Len() != 4 {
 		t.Fatalf("Len = %d", l.Len())
 	}
-	if !l.Contains(mustID(t, tangem)) {
+	bob := mustID(t, "near:bob.near")
+	if !l.Allows(bob, "7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAaKv") {
+		t.Fatal("near account with its key not found")
+	}
+	if l.Allows(bob, "") || l.Allows(bob, "AKnL4NNf3DGWZJS6cPknBuEGnVsV4A4m5tgebLHaRSZ9") || l.Allows(mustID(t, "near:alice.near"), "") {
+		t.Fatal("near account allowed without its key")
+	}
+	if !l.Allows(mustID(t, tangem), "") {
 		t.Fatal("tangem address not found (case-insensitive)")
 	}
-	if !l.Contains(mustID(t, "eip155:0x1234567890ABCDEF1234567890abcdef12345678")) {
+	if !l.Allows(mustID(t, "eip155:0x1234567890ABCDEF1234567890abcdef12345678"), "") {
 		t.Fatal("metamask address not found")
 	}
-	if !l.Contains(mustID(t, "solana:7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAaKv")) {
+	if !l.Allows(mustID(t, "solana:7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAaKv"), "") {
 		t.Fatal("solana account not found")
 	}
-	if l.Contains(mustID(t, "eip155:0x0000000000000000000000000000000000000001")) {
+	if l.Allows(mustID(t, "eip155:0x0000000000000000000000000000000000000001"), "") {
 		t.Fatal("unexpected match")
 	}
-	if len(l.Warnings) != 3 || !strings.Contains(l.Warnings[0], "unsupported namespace") {
+	if len(l.Warnings) != 4 || !strings.Contains(l.Warnings[0], "without a valid ed25519:<key>") ||
+		!strings.Contains(l.Warnings[1], "unsupported namespace") {
 		t.Fatalf("warnings = %q", l.Warnings)
 	}
 }
@@ -89,7 +99,7 @@ func TestLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !l.Contains(mustID(t, tangem)) {
+	if !l.Allows(mustID(t, tangem), "") {
 		t.Fatal("entry missing")
 	}
 	// Readable by others is fine (like authorized_keys); writable is not.
@@ -173,11 +183,12 @@ func TestLoadOutsideHome(t *testing.T) {
 
 func FuzzParse(f *testing.F) {
 	f.Add([]byte(tangem + " x\n# c\nsolana:abc\n"))
+	f.Add([]byte("near:bob.near ed25519:7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAaKv x\nnear:a.near\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		l := Parse(data)
 		for _, e := range l.entries {
-			if _, err := account.Parse(e.String()); err != nil {
-				t.Fatalf("entry %q does not re-parse", e)
+			if _, err := account.Parse(e.id.String()); err != nil {
+				t.Fatalf("entry %q does not re-parse", e.id)
 			}
 		}
 	})

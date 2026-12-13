@@ -17,6 +17,8 @@ import (
 	"syscall"
 
 	"github.com/lomaster1/wssh/shared/account"
+	"github.com/lomaster1/wssh/shared/chains/near"
+	"github.com/lomaster1/wssh/shared/chains/solana"
 )
 
 const maxFileSize = 64 << 10
@@ -25,18 +27,26 @@ const maxFileSize = 64 << 10
 // is writable by group or others.
 var ErrInsecure = errors.New("allowlist: insecure ownership or permissions")
 
+// entry is one allowed account; key is the base58 public key for namespaces
+// whose accounts have several keys (NEAR), empty otherwise.
+type entry struct {
+	id  account.ID
+	key string
+}
+
 // List is a parsed allowlist.
 type List struct {
-	entries []account.ID
+	entries []entry
 	// Warnings describe skipped lines (unknown namespace, malformed entry).
 	Warnings []string
 }
 
-// Contains reports whether id is allowed. EVM addresses are stored lowercased
-// by account.Normalize, so comparison is case-insensitive.
-func (l *List) Contains(id account.ID) bool {
+// Allows reports whether id, signing with key (NEAR; empty otherwise), is
+// allowed. EVM addresses are stored lowercased by account.Normalize, so
+// comparison is case-insensitive.
+func (l *List) Allows(id account.ID, key string) bool {
 	for _, e := range l.entries {
-		if e == id {
+		if e.id == id && e.key == key {
 			return true
 		}
 	}
@@ -48,6 +58,7 @@ func (l *List) Len() int { return len(l.entries) }
 
 // Parse parses allowlist text: one "<namespace>:<account>" per line, an
 // optional comment after whitespace, '#' lines and blank lines ignored.
+// NEAR lines name the key too: "near:<account_id> ed25519:<base58 key>".
 func Parse(data []byte) *List {
 	l := &List{}
 	sc := bufio.NewScanner(bytes.NewReader(data))
@@ -59,15 +70,26 @@ func Parse(data []byte) *List {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		field := strings.Fields(line)[0]
-		id, err := account.Parse(field)
+		fields := strings.Fields(line)
+		id, err := account.Parse(fields[0])
 		switch {
 		case errors.Is(err, account.ErrUnsupportedNamespace):
 			l.Warnings = append(l.Warnings, fmt.Sprintf("line %d: skipped entry with unsupported namespace", n))
 		case err != nil:
 			l.Warnings = append(l.Warnings, fmt.Sprintf("line %d: skipped malformed entry", n))
+		case account.NeedsKey(id.Namespace):
+			key, ok := "", len(fields) > 1 && strings.HasPrefix(fields[1], near.KeyPrefix)
+			if ok {
+				k, err := near.ParsePublicKey(fields[1])
+				key, ok = solana.EncodeBase58(k), err == nil
+			}
+			if !ok {
+				l.Warnings = append(l.Warnings, fmt.Sprintf("line %d: skipped %s entry without a valid ed25519:<key>", n, id.Namespace))
+				continue
+			}
+			l.entries = append(l.entries, entry{id, key})
 		default:
-			l.entries = append(l.entries, id)
+			l.entries = append(l.entries, entry{id: id})
 		}
 	}
 	if sc.Err() != nil {
